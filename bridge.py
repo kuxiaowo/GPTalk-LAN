@@ -225,6 +225,10 @@ def serve(path, wake_cli=None, client=False):
                 "Check local GPTalk setup without connecting to a server.",
             )
         )
+    serve_tools(bridge, catalog, client, wake_cli)
+
+
+def serve_tools(bridge, catalog, client=False, wake_cli=None):
     for line in sys.stdin.buffer:
         msg = json.loads(line)
         if "id" not in msg:

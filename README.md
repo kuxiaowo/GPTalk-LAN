@@ -26,7 +26,7 @@
 
 以下步骤仅供维护者运行原版实验。普通客户端安装到此结束。SSH 实验使用独立配置、受控测试席位和数据库，不影响 HTTPS 客户端注册。
 
-默认演示生成两份带随机值的 CSV，验证收发字节、SHA-256、随机值和四条消息的引用关系。已测试 Windows PowerShell 7、Conda Python 3.13、Linux Python 3.12 和带有 app-server 的 Codex。
+默认演示生成两份带随机值的 CSV。演示专用工具 local_sample_code 只从已经下载且校验通过的本地样本提取随机字段，正式客户端不注册该工具。演示程序验证收发字节、SHA-256、随机值和四条消息的引用关系。已测试 Windows PowerShell 7、Conda Python 3.13、Linux Python 3.12 和带有 app-server 的 Codex。
 
 ~~~powershell
 conda activate gptalk-lan
