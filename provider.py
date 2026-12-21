@@ -1,4 +1,4 @@
-"""Optional HTTPS service for trusted LANs. Never launched by the client installer."""
+"""Optional LAN service for trusted networks. Never launched by the client installer."""
 
 import argparse
 import json
@@ -63,13 +63,22 @@ class Provider(ThreadingHTTPServer):
     def __init__(self, address, cert, key, data):
         self.data = data
         data.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        self.context.load_cert_chain(cert, key)
+        self.context = None
+        if cert is None and key is None:
+            if address[0] != "127.0.0.1":
+                raise ValueError(
+                    "HTTP backend must bind to 127.0.0.1 behind a local proxy"
+                )
+        else:
+            self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self.context.load_cert_chain(cert, key)
         super().__init__(address, Handler)
 
     def get_request(self):
         sock, peer = super().get_request()
         sock.settimeout(30)
+        if self.context is None:
+            return sock, peer
         return (
             self.context.wrap_socket(
                 sock, server_side=True, do_handshake_on_connect=False
@@ -82,13 +91,22 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--bind", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8443)
-    p.add_argument("--cert", required=True)
-    p.add_argument("--key", required=True)
+    p.add_argument("--cert")
+    p.add_argument("--key")
+    p.add_argument(
+        "--http",
+        action="store_true",
+        help="Plain HTTP on 127.0.0.1 behind a local proxy",
+    )
     p.add_argument(
         "--data",
         type=Path,
         default=Path(__file__).resolve().parent / ".local" / "provider",
     )
     args = p.parse_args()
+    if args.http and (args.cert or args.key or args.bind != "127.0.0.1"):
+        p.error("--http requires loopback and no TLS arguments")
+    if not args.http and not (args.cert and args.key):
+        p.error("Provide --cert and --key, or explicitly request --http")
     with Provider((args.bind, args.port), args.cert, args.key, args.data) as server:
         server.serve_forever()

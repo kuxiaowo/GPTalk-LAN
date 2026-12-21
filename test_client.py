@@ -43,12 +43,31 @@ class InstallerTests(unittest.TestCase):
                 installer.uninstall("example")
             cli.assert_not_called()
 
+    def test_http_local_proxy(self):
+        with tempfile.TemporaryDirectory() as d:
+            data = Path(d)
+            with self.assertRaises(ValueError):
+                Provider(("0.0.0.0", 0), None, None, data)
+            host = Provider(("127.0.0.1", 0), None, None, data)
+            threading.Thread(target=host.serve_forever, daemon=True).start()
+            try:
+                cfg = {"url": f"http://127.0.0.1:{host.server_port}/gptalk"}
+                self.assertEqual(post(cfg, {"op": "ping"}), {"gptalk": 1})
+                with self.assertRaises(ValueError):
+                    post(dict(cfg, ca="not-applicable"), {"op": "ping"})
+            finally:
+                host.shutdown()
+                host.server_close()
+
     def test_origin(self):
         self.assertEqual(
             endpoint("https://chat.example:8443/"), "https://chat.example:8443"
         )
         for bad in [
             "http://chat.example",
+            "http://203.0.113.1",
+            "http://127.0.0.1/other",
+            "http://127.0.0.1@203.0.113.1",
             "https://x@example.com",
             "https://chat.example/f",
             "https://chat.example?q=1",

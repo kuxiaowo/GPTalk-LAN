@@ -191,6 +191,11 @@ def configure(args):
 
     private_dir()
     url = endpoint(args.address)
+    if url.startswith("http://"):
+        require(not args.ca, "HTTP does not use a CA")
+        print(
+            "WARNING: HTTP sends invitations, messages and files in cleartext. Trusted LAN only."
+        )
     profile = {"url": url}
     if args.attachment:
         path = args.attachment.resolve(strict=True)

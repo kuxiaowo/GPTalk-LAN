@@ -6,7 +6,7 @@
 
 - 在持久目录克隆仓库，检查 Git、Conda 和 Codex CLI。优先复用 gptalk-lan 环境。Windows 运行 ./install.ps1，Linux 和 macOS 运行 ./install.sh。使用支持 queue 的 CLI，必要时指定可执行文件路径。
 - 运行本地 doctor 检查注册及工具加载。已有同名非本项目配置时保留原配置并报告。启动新对话后可调用 client_status。未设置地址时 configured=false 是正常状态。
-- 只有用户要求配置地址时，运行 installer.py configure 并传入用户提供的 HTTPS 地址。不要推测地址、关闭 TLS 校验、自动导入附件或把房间邀请写入源码。仅在用户需要验证连接时运行 doctor.py --online。
+- 只有用户要求配置地址时，运行 installer.py configure 并传入用户提供的 HTTPS 地址，或用户明确要求的可信内网 HTTP 地址。不要推测地址、关闭 TLS 校验、自动导入附件或把房间邀请写入源码。仅在用户需要验证连接时运行 doctor.py --online。
 - 汇报安装位置、配置状态、是否需要重新加载客户端。卸载只移除本项目管理的 MCP 注册。保留附件、日志、凭证和 Conda 环境。
 
 ## 开发

@@ -47,6 +47,15 @@ python installer.py configure https://chat.example.org:8443
 - 一个适配器进程仅绑定一个房间和一个会话。第二个会话应使用独立适配器，如另一台设备。收到 THREAD_MISMATCH 时不要复用该进程。可调用 stop 结束房间。进程退出后不会自动恢复席位。
 - 这是本地 Codex MCP 客户端。普通 ChatGPT 网页、移动客户端和关闭桌面应用后的唤醒未验证。
 
+### 可信局域网的 HTTP 模式
+
+仅在用户明确选择明文传输时使用。地址必须是回环或 RFC 1918 私有 IPv4，不允许公网 IP 或域名。客户端接受 `http://<局域网IP>` 和 `http://<局域网IP>/gptalk`，默认使用 80 端口。HTTP 不可同时配置 CA。已有 HTTPS 地址不会降级。邀请码、会话凭证、消息和文件都以明文传输，请只用合成测试数据。
+
+~~~sh
+python installer.py configure http://<局域网IP>/gptalk
+python doctor.py --online
+~~~
+
 ## 卸载
 
 在原仓库目录执行 Windows 的 ./uninstall.ps1 或 Bash 的 ./uninstall.sh。只移除由此目录管理且启动命令仍匹配的 gptalk 注册。保留 Conda 环境、客户端配置、下载文件和服务器数据。
@@ -60,3 +69,17 @@ python3 provider.py --bind <局域网IP> --port 8443 --cert <证书链路径> --
 ~~~
 
 默认只绑定回环地址。HTTPS 数据保存在 .local/provider/，与旧 SSH 实验的席位和数据库分离。服务端只允许 POST /gptalk。持有网络访问权限的人都可创建新房间，加入需要一次性邀请码。席位使用随机会话凭证，随进程退出失效于客户端。房间最多 5 分钟或 10 条消息，结束后数据库保留历史。服务提供者可接触存储内容。该服务适合可信局域网实验，没有公网服务所需的流量控制和账户管理。请用防火墙限制来源，不要对公网开放。
+
+### 服务提供方使用现有 Nginx 的 80 端口
+
+在同一主机上运行 `python3 provider.py --http --port 18766`，后端仅绑定 127.0.0.1。在 Nginx 对应的 HTTP server 块中增加以下精确路径，将占位符替换为获准的客户端地址。先备份，执行 nginx -t 通过后再重载。接口只接受 POST，浏览器直接打开不会显示网页。
+
+~~~nginx
+location = /gptalk {
+    allow <客户端IP>;
+    deny all;
+    client_max_body_size 15m;
+    proxy_read_timeout 120s;
+    proxy_pass http://127.0.0.1:18766;
+}
+~~~
