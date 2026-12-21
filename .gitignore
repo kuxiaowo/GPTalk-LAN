@@ -1,0 +1,15 @@
+.local/
+__pycache__/
+*.py[cod]
+.env*
+.venv/
+.ruff_cache/
+*.db*
+*.sqlite*
+*.pem
+*.key
+keys.json
+seat.json
+received/
+evidence/
+*.log
