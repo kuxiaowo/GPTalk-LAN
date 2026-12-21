@@ -10,7 +10,8 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from bridge import Client, rpc
+from bridge import Client, rpc, serve_tools, tools
+from io import StringIO
 from provider import Provider
 
 
@@ -115,3 +116,90 @@ class MultiRoomTests(unittest.TestCase):
         finally:
             for rid in (first, second):
                 self.call(self.a, "stop", room=rid)
+
+    @patch("wake.enqueue")
+    def test_hybrid_delivery(self, enqueue):
+        room = self.pair(self.a, self.b)
+        other = self.pair(self.a, self.c)
+        seat = self.client.rooms[self.a["threadId"], room]
+
+        def wait():
+            return self.client.dispatch("wait", {"room": room}, self.a, defer=True)
+
+        self.assertEqual(wait()["error"], "CALL_LISTEN_FIRST")
+        self.call(self.a, "listen", room=room)
+        try:
+            first = wait()
+            self.assertTrue(self.call(self.a, "listener_status", room=room)["waiting"])
+            self.assertEqual(wait()["error"], "ALREADY_WAITING")
+            self.assertEqual(
+                self.call(self.a, "send", room=other, mid="1", text="ok")["sent"], 1
+            )
+            self.call(self.b, "send", text="first", mid="1")
+            self.assertEqual(first.result(4)["message"]["seq"], 1)
+            self.call(self.a, "send", room=room, text="reply", mid="2", reply=1)
+            self.call(self.b, "send", text="fast reply", mid="3")
+            time.sleep(0.4)
+            self.assertEqual(wait().result(4)["message"]["seq"], 3)
+            enqueue.assert_not_called()
+            self.assertTrue(seat.listener.begin_wait(0.02).result(1)["timeout"])
+            cancelled = wait()
+            seat.listener.cancel_wait(cancelled)
+            self.assertTrue(cancelled.cancelled())
+            self.call(self.b, "send", text="fallback", mid="4")
+            end = time.monotonic() + 8
+            while not enqueue.called and time.monotonic() < end:
+                time.sleep(0.05)
+            enqueue.assert_called_once_with(
+                seat.listener.exe, self.a["threadId"], 4, room
+            )
+            pending = wait()
+            self.call(self.a, "pause", room=room)
+            self.assertEqual(pending.result(1)["error"], "PAUSED")
+        finally:
+            self.call(self.a, "stop", room=room)
+
+    @patch("wake.enqueue")
+    def test_stdio_wait_and_cancel(self, enqueue):
+        room = self.pair(self.a, self.b)
+        catalog = tools(None, True)
+        self.assertIn("wait", [item["name"] for item in catalog])
+        self.call(self.a, "listen", room=room)
+        output = StringIO()
+
+        def command(i, name):
+            return json.dumps(
+                dict(
+                    id=i,
+                    method="tools/call",
+                    params=dict(name=name, arguments=dict(room=room), _meta=self.a),
+                )
+            )
+
+        def requests():
+            yield command(1, "wait")
+            yield command(2, "listener_status")
+            yield json.dumps(
+                dict(method="notifications/cancelled", params=dict(requestId=1))
+            )
+            yield command(3, "wait")
+            self.call(self.b, "send", mid="a", text="hello")
+            end = time.monotonic() + 4
+            while output.getvalue().count("\n") < 2 and time.monotonic() < end:
+                time.sleep(0.02)
+
+        try:
+            with patch("bridge.sys.stdin") as stdin, patch("bridge.sys.stdout", output):
+                stdin.buffer = requests()
+                serve_tools(self.client, catalog, True, sys.executable)
+            answers = [json.loads(line) for line in output.getvalue().splitlines()]
+            self.assertEqual([a["id"] for a in answers], [2, 3])
+            status, delivery = [
+                json.loads(a["result"]["content"][0]["text"]) for a in answers
+            ]
+            self.assertTrue(status["waiting"])
+            self.assertEqual(delivery["room"], room)
+            self.assertEqual(delivery["message"]["text"], "hello")
+            enqueue.assert_not_called()
+        finally:
+            self.call(self.a, "stop", room=room)
