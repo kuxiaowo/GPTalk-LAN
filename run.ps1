@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('demo','checks','history','stop')]
+    [ValidateSet('demo','wake','checks','history','stop')]
     [string]$Action = 'demo',
     [string]$Room = ''
 )
@@ -13,10 +13,11 @@ if ($env:CONDA_DEFAULT_ENV -ne 'gptalk-lan') {
 $env:PYTHONIOENCODING = 'utf-8'
 $env:PYTHONDONTWRITEBYTECODE = '1'
 switch ($Action) {
-    'demo' {
+    { $_ -in 'demo','wake' } {
         $exe = (Get-Process codex | Where-Object Path -Like '*\resources\codex.exe' | Select-Object -First 1).Path
         if (-not $exe) { throw 'Open the Codex desktop app first' }
-        & $python -B -u "$PSScriptRoot\demo.py" $exe
+        $script = if ($Action -eq "wake") { "wake_demo.py" } else { "demo.py" }
+        & $python -B -u "$PSScriptRoot\$script" $exe
     }
     'checks' { & $python -B -u "$PSScriptRoot\checks.py" }
     default {

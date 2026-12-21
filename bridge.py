@@ -1,5 +1,6 @@
 """Local stdio MCP adapter and SSH transport. Python standard library."""
 
+import argparse
 import base64
 import hashlib
 import json
@@ -8,6 +9,7 @@ import secrets
 import subprocess
 import sys
 from settings import ssh_command
+from wake import Listener, thread_id
 
 
 def rpc(config, op, **params):
@@ -40,8 +42,26 @@ def schema(name, desc, fields=None, required=()):
     )
 
 
-def tools(role):
+def tools(role, wake=False):
     access = "create" if role == "A" else "join"
+    receive = (
+        [
+            schema(
+                "listen",
+                "Start background notifications for this persistent thread. Returns immediately. Do not wait.",
+            ),
+            schema(
+                "listener_status", "Check background listener and last queued sequence."
+            ),
+        ]
+        if wake
+        else [
+            schema(
+                "wait",
+                "Wait up to 90 seconds for next incoming message. On timeout call again.",
+            )
+        ]
+    )
     return [
         schema(
             access,
@@ -53,10 +73,7 @@ def tools(role):
             dict(mid="string", text="string", reply="integer", attach="boolean"),
             ["mid", "text"],
         ),
-        schema(
-            "wait",
-            "Wait up to 90 seconds for next incoming message. On timeout call again.",
-        ),
+        *receive,
         schema(
             "read_file",
             "Download the received file at message seq. Offset in characters.",
@@ -69,11 +86,40 @@ def tools(role):
 
 
 class Bridge:
-    def __init__(self, path):
+    def __init__(self, path, wake_cli=None):
         self.path = path
         self.config = json.loads(path.read_text(encoding="utf8"))
         self.config["session"] = secrets.token_urlsafe(32)
         self.cursor = 0
+        self.listener = (
+            Listener(wake_cli, lambda op, **kw: rpc(self.config, op, **kw))
+            if wake_cli
+            else None
+        )
+
+    def dispatch(self, name, args, meta):
+        listener = self.listener
+        if not listener:
+            return self.call(name, args)
+        target = thread_id(meta)
+        if not target:
+            return {"error": "MISSING_THREAD_ID"}
+        if listener.target and listener.target != target:
+            return {"error": "THREAD_MISMATCH"}
+        if name == "listen":
+            return listener.start()
+        if name == "listener_status":
+            return listener.status()
+        if name == "wait":
+            return {"error": "USE_LISTEN"}
+        if not listener.target and name not in ("create", "join"):
+            return {"error": "JOIN_FIRST"}
+        result = self.call(name, args)
+        if "created" in result or "joined" in result:
+            listener.target = target
+        if result.get("stopped"):
+            listener.cancel.set()
+        return result
 
     def call(self, name, args):
         cfg = self.config
@@ -122,9 +168,9 @@ class Bridge:
         return result
 
 
-def serve(path):
-    bridge = Bridge(path)
-    catalog = tools(bridge.config["role"])
+def serve(path, wake_cli=None):
+    bridge = Bridge(path, wake_cli)
+    catalog = tools(bridge.config["role"], bool(wake_cli))
     for line in sys.stdin.buffer:
         msg = json.loads(line)
         if "id" not in msg:
@@ -142,7 +188,9 @@ def serve(path):
             answer["result"] = {"tools": catalog}
         elif method == "tools/call":
             try:
-                result = bridge.call(p["name"], p.get("arguments", {}))
+                result = bridge.dispatch(
+                    p["name"], p.get("arguments", {}), p.get("_meta")
+                )
             except Exception as e:
                 result = {"error": type(e).__name__}
             answer["result"] = {
@@ -159,4 +207,8 @@ def serve(path):
 
 
 if __name__ == "__main__":
-    serve(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("seat", type=Path)
+    parser.add_argument("--wake-cli", type=Path)
+    opts = parser.parse_args()
+    serve(opts.seat, opts.wake_cli)
