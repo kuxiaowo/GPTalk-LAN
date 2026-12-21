@@ -13,6 +13,7 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
 MAX = 10 * 1024 * 1024
+ROOM_TTL_SECONDS = 60 * 60
 os.umask(0o077)
 
 
@@ -85,7 +86,7 @@ def transact(db, q, op, room, role, human, lease, who, web_dir):
             check(len(q["invite"]) >= 24, "WEAK_INVITE")
             db.execute(
                 "INSERT INTO rooms VALUES(?,?,?,NULL,?,0)",
-                (room, digest(q["invite"]), lease, time.time() + 300),
+                (room, digest(q["invite"]), lease, time.time() + ROOM_TTL_SECONDS),
             )
             return {"created": room}
         check(r, "NO_ROOM")
@@ -166,7 +167,7 @@ def transact(db, q, op, room, role, human, lease, who, web_dir):
                 return {"sent": old["seq"], "sha": sha}
             check(active, "STOPPED")
             seq = db.execute(
-                "SELECT count(*)+1 FROM messages WHERE room=?", (room,)
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE room=?", (room,)
             ).fetchone()[0]
             if reply is not None:
                 check(
@@ -187,8 +188,6 @@ def transact(db, q, op, room, role, human, lease, who, web_dir):
                 "INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (room, seq, who, mid, text, reply, name, sha, body, time.time()),
             )
-            if seq >= 10:
-                db.execute("UPDATE rooms SET stopped=1 WHERE room=?", (room,))
             return {"sent": seq, "sha": sha}
         check(op == "wait", "BAD_OPERATION")
     end = time.monotonic() + min(90, max(0, q.get("seconds", 90)))
