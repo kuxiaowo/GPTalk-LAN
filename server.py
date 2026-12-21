@@ -89,24 +89,39 @@ def transact(db, q, op, room, role, human, lease, who, web_dir):
                 "INSERT INTO rooms VALUES(?,?,?,NULL,?,0)",
                 (room, digest(q["invite"]), lease, time.time() + ROOM_TTL_SECONDS),
             )
-            return {"created": room}
+            return {"created": room, "expires_in": ROOM_TTL_SECONDS}
         check(r, "NO_ROOM")
         active = not r["stopped"] and time.time() < r["deadline"]
         if op == "join":
             check(role == "B", "GUEST_ONLY")
             check(active, "STOPPED")
             if r["B"] == lease:
-                return {"joined": room}
+                return {"joined": room, "expires_in": r["deadline"] - time.time()}
             check(not r["B"], "SEAT_BUSY")
             if web_dir is not None:
                 check(r["A"] != lease, "SEAT_BUSY")
             check(hmac.compare_digest(r["invite"], digest(q["invite"])), "BAD_INVITE")
             db.execute("UPDATE rooms SET B=?,invite=NULL WHERE room=?", (lease, room))
-            return {"joined": room}
+            return {"joined": room, "expires_in": r["deadline"] - time.time()}
         if web_dir is not None:
             who = next((seat for seat in ("A", "B") if r[seat] == lease), None)
             check(who, "NOT_MEMBER")
         check(r[who] and (human or r[who] == lease), "NOT_MEMBER")
+        if op == "status":
+            return {
+                "active": active,
+                "expires_in": max(0, r["deadline"] - time.time()),
+                "peer_left": r["B" if who == "A" else "A"] == "left",
+            }
+        if op == "leave" and web_dir is not None:
+            # A consumed invitation must never grant access to old messages again.
+            column = "A" if who == "A" else "B"
+            peer = r["B" if who == "A" else "A"]
+            db.execute(
+                f"UPDATE rooms SET {column}='left',invite=NULL,stopped=? WHERE room=?",
+                (int(not active or peer in (None, "left")), room),
+            )
+            return {"left": room}
         if op == "stop":
             db.execute("UPDATE rooms SET stopped=1 WHERE room=?", (room,))
             return {"stopped": True}
@@ -189,6 +204,12 @@ def transact(db, q, op, room, role, human, lease, who, web_dir):
         check(op == "wait", "BAD_OPERATION")
     end = time.monotonic() + min(90, max(0, q.get("seconds", 90)))
     while True:
+        if web_dir is not None:
+            state = db.execute(
+                "SELECT A,B,stopped FROM rooms WHERE room=?", (room,)
+            ).fetchone()
+            if state[who] != lease or state["stopped"] or time.time() >= r["deadline"]:
+                return {"stopped": True}
         m = db.execute(
             f"SELECT {cols} FROM messages WHERE room=? AND seq>? AND sender<>? ORDER BY seq LIMIT 1",
             (room, q["after"], who),

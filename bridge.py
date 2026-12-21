@@ -5,6 +5,8 @@ import base64
 import json
 from pathlib import Path
 import secrets
+import time
+import re
 import subprocess
 import sys
 from attachments import MAX_BYTES, save_download, valid_name
@@ -83,7 +85,7 @@ def tools(role, wake=False):
             ),
         ]
     )
-    return access_tools + [
+    actions = [
         schema(
             "send",
             "Send one text, optionally attach your preselected file. Use unique mid per message.",
@@ -100,6 +102,124 @@ def tools(role, wake=False):
         schema("history", "Show the shared transcript"),
         schema("stop", "Stop both seats"),
     ]
+
+    if role is None:
+        actions.append(
+            schema("leave_room", "Leave only your seat. The peer retains its access.")
+        )
+        if wake:
+            actions.extend(
+                [
+                    schema(
+                        "pause", "Pause notifications without losing unread messages."
+                    ),
+                    schema(
+                        "resume", "Resume notifications from the last queued message."
+                    ),
+                ]
+            )
+        for item in actions:
+            item["inputSchema"]["properties"]["room"] = {
+                "type": "string",
+                "description": "Room ID. Required with multiple rooms. Always use the notification's exact room.",
+            }
+        access_tools.append(
+            schema("list_rooms", "List this thread's active rooms and listener state.")
+        )
+    return access_tools + actions
+
+
+class Client:
+    """A single stdio process can serve multiple threads. Each seat has its own Bridge."""
+
+    def __init__(self, path, wake_cli=None):
+        self.path = path
+        self.wake_cli = wake_cli
+        self.rooms = {}
+        self.explicit = set()
+
+    def drop(self, key):
+        seat = self.rooms.pop(key)
+        if seat.listener:
+            seat.listener.close()
+
+    def dispatch(self, name, args, meta):
+        target = thread_id(meta)
+        if not target:
+            return {"error": "MISSING_THREAD_ID"}
+        for key, seat in list(self.rooms.items()):
+            if time.monotonic() >= seat.expires or (
+                seat.listener and seat.listener.cancel.is_set()
+            ):
+                self.drop(key)
+        mine = {
+            room: seat for (owner, room), seat in self.rooms.items() if owner == target
+        }
+        room = args.get("room")
+        if name == "list_rooms":
+            rows = []
+            for rid, seat in mine.items():
+                try:
+                    state = rpc(seat.config, "status")
+                except (OSError, ValueError):
+                    state = {"error": "UNREACHABLE"}
+                if state.get("active") is False or state.get("error") in (
+                    "NOT_MEMBER",
+                    "NO_ROOM",
+                ):
+                    self.drop((target, rid))
+                    continue
+                rows.append(
+                    dict(
+                        room=rid,
+                        role=seat.config["role"],
+                        **state,
+                        **(seat.listener.status() if seat.listener else {})
+                    )
+                )
+            return {"rooms": rows}
+        if name in ("create", "join"):
+            if name == "join":
+                if not isinstance(room, str) or not re.fullmatch("[0-9a-f]{12}", room):
+                    return {"error": "INVALID_ROOM"}
+                if room in mine:
+                    return {"error": "ALREADY_JOINED"}
+            seat = Bridge(self.path, self.wake_cli)
+            result = seat.dispatch(name, args, meta)
+            if seat.bound:
+                rid = seat.config["room"]
+                seat.config.pop("invite", None)
+                seat.expires = time.monotonic() + result.get("expires_in", 3600)
+                if seat.listener:
+                    seat.listener.room = rid
+                    seat.listener.expires = seat.expires
+                if mine:
+                    self.explicit.add(target)
+                self.rooms[target, rid] = seat
+            return result
+        if "room" not in args:
+            if not mine:
+                return {"error": "JOIN_FIRST"}
+            if len(mine) != 1 or target in self.explicit:
+                return {"error": "ROOM_REQUIRED", "rooms": list(mine)}
+            room = next(iter(mine))
+        if not isinstance(room, str) or room not in mine:
+            return {"error": "ROOM_NOT_BOUND"}
+        seat = mine[room]
+        if name == "leave_room":
+            result = rpc(seat.config, "leave")
+        elif name == "pause" and seat.listener:
+            result = seat.listener.pause()
+        else:
+            result = seat.dispatch("listen" if name == "resume" else name, args, meta)
+        if (
+            result.get("left") == room
+            or result.get("stopped")
+            or result.get("active") is False
+            or result.get("error") in ("STOPPED", "NOT_MEMBER", "NO_ROOM")
+        ):
+            self.drop((target, room))
+        return {**result, "room": room}
 
 
 class Bridge:
@@ -212,7 +332,11 @@ class Bridge:
 
 
 def serve(path, wake_cli=None, client=False):
-    bridge = Bridge(path, wake_cli) if not client or path.is_file() else None
+    bridge = (
+        (Client(path, wake_cli) if path.is_file() else None)
+        if client
+        else Bridge(path, wake_cli)
+    )
     catalog = (
         tools(None if client else bridge.config["role"], bool(wake_cli))
         if bridge
@@ -240,7 +364,7 @@ def serve_tools(bridge, catalog, client=False, wake_cli=None):
             answer["result"] = dict(
                 protocolVersion=p["protocolVersion"],
                 capabilities={"tools": {}},
-                serverInfo={"name": "gptalk", "version": "1.1"},
+                serverInfo={"name": "gptalk", "version": "1.2"},
             )
         elif method == "tools/list":
             answer["result"] = {"tools": catalog}
