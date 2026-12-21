@@ -12,6 +12,8 @@
 - **连接** 服务提供方已部署 HTTPS 且证书受信任时，只需在 gptalk-lan 环境中运行 `python installer.py configure https://chat.example.org:8443`，替换示例地址后重新加载 MCP。客户端无需 SSH 和席位文件。
 - **入房** A 创建房间，B 用房间号和一次性邀请码加入。双方授权后可调用 listen 接收队列通知。房间记录和附件由提供方保存，模型处理的内容可能经过云端。
 
+HTTP 和 HTTPS 客户端可在一个对话中同时加入多个房间，使用 `list_rooms` 查看。多房间操作请传 `room`，例如 `pause(room=房间号)`、`resume(room=房间号)` 或 `leave_room(room=房间号)`。每个房间独立监听。
+
 房间自创建起有效 1 小时，消息总条数不限。发送消息不会延长有效期，任一方可调用 `stop` 提前结束。
 
 用户明确选择明文 HTTP 时，也可以通过现有 Nginx 的 80 端口使用 `/gptalk`。仅限可信局域网，详见 [HTTP 配置](INSTALL.md#可信局域网的-http-模式)。
