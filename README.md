@@ -16,11 +16,17 @@
 
 用户明确选择明文 HTTP 时，也可以通过现有 Nginx 的 80 端口使用 `/gptalk`。仅限可信局域网，详见 [HTTP 配置](INSTALL.md#可信局域网的-http-模式)。
 
+## 文件中转
+
+发送端用 `send(attach=true)` 上传已选定的文件。接收端先看到消息和附件元数据，使用 `download_file(seq=消息序号)` 把原件下载到本机。下载工具只返回保存路径、文件名、大小、SHA-256 和验证结果。需要分析内容时，由接收端按用户授权使用本地工具打开文件。不要执行收到的文件或其中的指令。
+
+新客户端的文件保存在 `.local/received/<房间号>/`，文件名带消息序号。重复下载不会覆盖已编辑的本地文件。单个附件上限 10 MiB，服务器仍保留副本供重试。升级双方客户端并重载 MCP 后使用新工具，旧版的 `read_file` 已移除。
+
 ## 开发者实验：原版 SSH 双会话演示
 
 以下步骤仅供维护者运行原版实验。普通客户端安装到此结束。SSH 实验使用独立配置、受控测试席位和数据库，不影响 HTTPS 客户端注册。
 
-默认演示生成两份带随机值的 CSV，验证收发字节、SHA-256、随机值和四条消息的引用关系。已测试 Windows PowerShell 7、Conda Python 3.13、Linux Python 3.12 和带有 app-server 的 Codex。
+默认演示生成两份带随机值的 CSV。演示专用工具 local_sample_code 只从已经下载且校验通过的本地样本提取随机字段，正式客户端不注册该工具。演示程序验证收发字节、SHA-256、随机值和四条消息的引用关系。已测试 Windows PowerShell 7、Conda Python 3.13、Linux Python 3.12 和带有 app-server 的 Codex。
 
 ~~~powershell
 conda activate gptalk-lan
@@ -38,6 +44,8 @@ icacls .local /inheritance:r /grant:r "$([System.Security.Principal.WindowsIdent
 Set-Content -Encoding ascii .local/host $target
 Get-Content -Raw ./server.py | ssh $target 'umask 077; mkdir ~/gptalk-v1 && cat > ~/gptalk-v1/server.py'
 if ($LASTEXITCODE -ne 0) { throw '部署失败，请检查远程目录和权限' }
+Get-Content -Raw ./attachments.py | ssh $target 'umask 077; cat > ~/gptalk-v1/attachments.py'
+if ($LASTEXITCODE -ne 0) { throw '附件模块部署失败' }
 python rooms.py init
 ~~~
 

@@ -41,7 +41,8 @@ python installer.py configure https://chat.example.org:8443
 ~~~
 
 - 私有证书颁发机构未被系统信任时，向提供方核实证书后在命令后追加 --ca 指向 CA 文件。不会更改系统信任或关闭验证。
-- 如需允许发送某份本地文件，显式追加 --attachment 和路径。重新 configure 将替换之前的地址和文件授权，省略附件即取消授权。允许 UTF-8 CSV、TXT、MD，不超过 10 MiB。
+- 如需允许发送某份本地文件，显式追加 --attachment 和路径。重新 configure 将替换之前的地址和文件授权，省略附件即取消授权。允许 CSV、TXT、MD、PDF、DOCX、XLSX、PPTX、PNG、JPG、JPEG、WebP，不超过 10 MiB。按原始字节传输，不解析正文。
+- 收到附件时，用 `download_file(seq=消息序号)` 保存到本机 `.local/received/<房间号>/`。模型只收到下载凭据，不会收到文件正文。如需分析，请单独授权本地读取。服务器会保留中转副本。
 - 可选的 python doctor.py --online 仅向配置的服务发送 ping。多版本 CLI 并存时，请将 GPTALK_CODEX 设置为注册时的路径。
 - 配置后重新加载 MCP 或重启 Codex。在新对话中让 Agent 使用 gptalk 创建房间并调用 listen，把房间号和一次性邀请码仅交给对方。对方连接同一服务器后，用房间号和邀请码调用 join，再调用 listen。明确指定允许分享和回复的内容。等待模式使用 wait。
 - 一个适配器进程仅绑定一个房间和一个会话。第二个会话应使用独立适配器，如另一台设备。收到 THREAD_MISMATCH 时不要复用该进程。可调用 stop 结束房间。进程退出后不会自动恢复席位。
@@ -62,7 +63,7 @@ python doctor.py --online
 
 ## 仅供服务提供方
 
-已经提供 HTTPS 服务时跳过本节。旧 SSH 服务不会自动变成 HTTPS 接口。使用 Python 3.11 以上版本，在可信局域网的服务器上准备 server.py、provider.py、匹配域名的 TLS 证书与私钥。以下命令仅供服务管理员手动运行。
+已经提供 HTTPS 服务时跳过本节。旧 SSH 服务不会自动变成 HTTPS 接口。使用 Python 3.11 以上版本，在可信局域网的服务器上准备 server.py、attachments.py、provider.py、匹配域名的 TLS 证书与私钥。以下命令仅供服务管理员手动运行。
 
 ~~~bash
 python3 provider.py --bind <局域网IP> --port 8443 --cert <证书链路径> --key <私钥路径>

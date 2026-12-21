@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 
+from attachments import MAX_BYTES, valid_name
 from settings import BASE
 
 ROOT = BASE.parent
@@ -130,7 +131,10 @@ def probe(cmd):
     )
     info = json.loads(status["content"][0]["text"])
     if info["configured"]:
-        require({"join", "create", "history", "send"} <= names, "Missing room tools")
+        require(
+            {"join", "create", "history", "send", "download_file"} <= names,
+            "Missing room tools",
+        )
     print(
         "MCP OK:",
         info["mode"],
@@ -201,8 +205,8 @@ def configure(args):
         path = args.attachment.resolve(strict=True)
         require(
             path.is_file()
-            and path.suffix.lower() in (".csv", ".md", ".txt")
-            and path.stat().st_size <= 10485760,
+            and valid_name(path.name)
+            and path.stat().st_size <= MAX_BYTES,
             "Invalid attachment",
         )
         profile["staged"] = str(path)

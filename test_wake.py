@@ -37,7 +37,7 @@ class WakeTests(unittest.TestCase):
             rpc.return_value = {"joined": "room"}
             b.dispatch("join", {}, meta)
             other = {"threadId": str(uuid4())}
-            for name in ("listen", "send", "history", "read_file", "stop"):
+            for name in ("listen", "send", "history", "download_file", "stop"):
                 self.assertEqual(
                     b.dispatch(name, meta, other)["error"], "THREAD_MISMATCH"
                 )
