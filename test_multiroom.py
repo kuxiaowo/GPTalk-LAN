@@ -29,7 +29,16 @@ class MultiRoomTests(unittest.TestCase):
             json.dumps({"url": f"http://127.0.0.1:{server.server_port}"})
         )
         self.client = Client(profile, sys.executable)
+        queue = patch("wake.enqueue")
+        queue.start()
+        self.addCleanup(queue.stop)
+        self.addCleanup(self.close_rooms)
         self.a, self.b, self.c = [{"threadId": str(uuid4())} for _ in range(3)]
+
+    def close_rooms(self):
+        for seat in list(self.client.rooms.values()):
+            seat.listener.close()
+            rpc(seat.config, "stop")
 
     def call(self, who, op, **args):
         return self.client.dispatch(op, args, who)
@@ -37,9 +46,10 @@ class MultiRoomTests(unittest.TestCase):
     def pair(self, host, guest):
         info = self.call(host, "create")
         room = info["created"]
-        self.assertEqual(
-            self.call(guest, "join", room=room, invite=info["invite"])["joined"], room
-        )
+        self.assertTrue(info["listening"])
+        joined = self.call(guest, "join", room=room, invite=info["invite"])
+        self.assertEqual(joined["joined"], room)
+        self.assertTrue(joined["listening"])
         return room
 
     def test_routes_and_rebind(self):
@@ -86,7 +96,7 @@ class MultiRoomTests(unittest.TestCase):
         self.assertEqual(self.call(self.a, "list_rooms")["rooms"], [])
         self.assertIn("created", self.call(self.a, "create"))
 
-    @patch("wake.subprocess.run")
+    @patch("wake.enqueue")
     def test_pause_and_resume(self, run):
         first = self.pair(self.a, self.b)
         second = self.pair(self.a, self.c)
@@ -104,15 +114,15 @@ class MultiRoomTests(unittest.TestCase):
                 self.assertEqual(run.call_count, n)
 
             wait_count(1)
-            self.assertIn(second, run.call_args.args[0][-1])
+            self.assertIn(second, run.call_args.args[3])
             self.assertEqual(
                 self.call(self.a, "listener_status", room=first)["last_queued"], 0
             )
             self.call(self.a, "resume", room=first)
             wait_count(2)
-            self.assertIn(first, run.call_args.args[0][-1])
+            self.assertIn(first, run.call_args.args[3])
             for call in run.call_args_list:
-                self.assertEqual(call.args[0][3], self.a["threadId"])
+                self.assertEqual(call.args[1], self.a["threadId"])
         finally:
             for rid in (first, second):
                 self.call(self.a, "stop", room=rid)
@@ -126,8 +136,8 @@ class MultiRoomTests(unittest.TestCase):
         def wait():
             return self.client.dispatch("wait", {"room": room}, self.a, defer=True)
 
-        self.assertEqual(wait()["error"], "CALL_LISTEN_FIRST")
-        self.call(self.a, "listen", room=room)
+        for peer, rid in [(self.b, room), (self.c, other)]:
+            self.call(peer, "pause", room=rid)
         try:
             first = wait()
             self.assertTrue(self.call(self.a, "listener_status", room=room)["waiting"])
@@ -164,7 +174,6 @@ class MultiRoomTests(unittest.TestCase):
         room = self.pair(self.a, self.b)
         catalog = tools(None, True)
         self.assertIn("wait", [item["name"] for item in catalog])
-        self.call(self.a, "listen", room=room)
         output = StringIO()
 
         def command(i, name):
@@ -203,3 +212,10 @@ class MultiRoomTests(unittest.TestCase):
             enqueue.assert_not_called()
         finally:
             self.call(self.a, "stop", room=room)
+
+    def test_automatic_listening_both_directions(self):
+        room = self.pair(self.a, self.b)
+        for src, dst in [(self.a, self.b), (self.b, self.a)]:
+            wait = self.client.dispatch("wait", {"room": room}, dst, defer=True)
+            self.call(src, "send", room=room, mid="first", text="hello")
+            self.assertEqual(wait.result(4)["message"]["text"], "hello")

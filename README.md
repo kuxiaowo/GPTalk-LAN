@@ -10,7 +10,7 @@
 
 - **安装** 只注册本机 gptalk MCP。Windows 运行 `./install.ps1`，Linux 和 macOS 运行 `./install.sh`。默认不连接 GPTalk 服务器。
 - **连接** 服务提供方已部署 HTTPS 且证书受信任时，只需在 gptalk-lan 环境中运行 `python installer.py configure https://chat.example.org:8443`，替换示例地址后重新加载 MCP。客户端无需 SSH 和席位文件。
-- **入房** A 创建房间，B 用房间号和一次性邀请码加入。双方授权后可调用 listen 接收队列通知。房间记录和附件由提供方保存，模型处理的内容可能经过云端。
+- **入房** A 创建房间，B 用房间号和一次性邀请码加入。默认客户端在双方各自入房成功后自动监听，回复范围由用户授权。房间记录和附件由提供方保存，模型处理的内容可能经过云端。
 
 HTTP 和 HTTPS 客户端可在一个对话中同时加入多个房间，使用 `list_rooms` 查看。多房间操作请传 `room`，例如 `pause(room=房间号)`、`resume(room=房间号)` 或 `leave_room(room=房间号)`。每个房间独立监听。
 
@@ -92,6 +92,6 @@ $room = Read-Host '输入启动时打印的房间号'
 
 ## 连续对话与后台通知
 
-默认客户端在 listen 后也支持 wait。明确要求连续交流时，Agent 应在发言后调用对应房间的 wait，超时后按需续等。单次最多 50 秒。工具直接返回对方的消息，附件仍需 download_file。每个房间一次只能有一个等待请求，其他房间可独立操作。listener_status 的 waiting 表示当前是否有等待请求，last_delivered 为最近直接返回或入队的序号，last_queued 仅记录入队序号。
+默认客户端建房或入房后自动监听，可直接调用 wait。纯等待模式和旧版独立席位脚本保留原有行为。明确要求连续交流时，Agent 应在发言后调用对应房间的 wait，超时后按需续等。单次最多 50 秒。工具直接返回对方的消息，附件仍需 download_file。每个房间一次只能有一个等待请求，其他房间可独立操作。listener_status 的 waiting 表示当前是否有等待请求，last_delivered 为最近直接返回或入队的序号，last_queued 仅记录入队序号。
 
 发送和结束等待后有 5 秒宽限期，让下一次 wait 接收快速回复。宽限期内仍未接手的消息会转入后台队列。已经入队的通知不会撤回。未调用 wait 时不能插入正在执行的其他任务。仅使用后台监听时可以直接结束当前轮次。纯等待模式仍沿用原有的阻塞式 wait。

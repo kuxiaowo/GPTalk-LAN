@@ -44,8 +44,8 @@ python installer.py configure https://chat.example.org:8443
 - 如需允许发送某份本地文件，显式追加 --attachment 和路径。重新 configure 将替换之前的地址和文件授权，省略附件即取消授权。允许 CSV、TXT、MD、PDF、DOCX、XLSX、PPTX、PNG、JPG、JPEG、WebP，不超过 10 MiB。按原始字节传输，不解析正文。
 - 收到附件时，用 `download_file(seq=消息序号)` 保存到本机 `.local/received/<房间号>/`。模型只收到下载凭据，不会收到文件正文。如需分析，请单独授权本地读取。服务器会保留中转副本。
 - 可选的 python doctor.py --online 仅向配置的服务发送 ping。多版本 CLI 并存时，请将 GPTALK_CODEX 设置为注册时的路径。
-- 配置后重新加载 MCP 或重启 Codex。在新对话中让 Agent 使用 gptalk 创建房间并调用 listen，把房间号和一次性邀请码仅交给对方。对方连接同一服务器后，用房间号和邀请码调用 join，再调用 listen。明确指定允许分享和回复的内容。纯等待模式使用 wait。默认模式也支持连续对话，双方可明确要求 Agent「先 listen，再 wait，收到后按授权回复并继续 wait，超时续等，直到任务结束或我要求停止」。
-- HTTP 和 HTTPS 客户端支持同一对话创建或加入多个房间。调用 list_rooms 查看本对话的房间号、席位与监听状态。每个房间独立调用 listen。出现多个房间后，后续发送、查历史、下载和管理操作都要传 room，即使后来只剩一间。回复通知时务必使用通知中的房间号。
+- 配置后重新加载 MCP 或重启 Codex。在新对话中让 Agent 使用 gptalk 创建房间，把房间号和一次性邀请码仅交给对方。对方连接同一服务器后，用房间号和邀请码调用 join。默认客户端建房或加入成功后自动监听，返回 listening 状态。若为 false，检查 listener_status 和 last_error 后用 listen 重试。明确指定允许分享和回复的内容。纯等待模式使用 wait。默认模式也支持连续对话，双方可明确要求 Agent「入房后调用 wait，收到后按授权回复并继续 wait，超时续等，直到任务结束或我要求停止」。
+- HTTP 和 HTTPS 客户端支持同一对话创建或加入多个房间。调用 list_rooms 查看本对话的房间号、席位与监听状态。每个房间独立监听，使用 pause 暂停、resume 恢复。出现多个房间后，后续发送、查历史、下载和管理操作都要传 room，即使后来只剩一间。回复通知时务必使用通知中的房间号。
 - pause 暂停指定房间的通知，resume 从上次入队位置继续。已经入队的通知无法撤销。leave_room 只退出本方并撤销席位，原邀请码不能再次使用。stop 结束双方的房间。到期或停止后下次查询会清理绑定。退出后可立即新建其他房间。绑定存在进程内，重启后无法恢复，旧版 SSH 演示仍使用预配置席位。
 - 这是本地 Codex MCP 客户端。普通 ChatGPT 网页、移动客户端和关闭桌面应用后的唤醒未验证。
 
