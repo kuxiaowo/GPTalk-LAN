@@ -1,0 +1,62 @@
+# 安装 GPTalk 客户端
+
+把下面这句话发给有本地执行权限的 Agent 即可。
+
+> 请从 https://github.com/kuxiaowo/GPTalk-LAN 安装 Codex MCP 客户端，按照 AGENTS.md 和 INSTALL.md 操作。只安装客户端并执行本地诊断，不需要设置服务器，也不运行模型演示。
+
+安装依赖 Git、Conda 和支持 MCP 的 Codex。默认主动唤醒还需要支持 queue 的 Codex CLI。克隆仓库和首次创建 Conda 环境可能下载依赖。安装和默认诊断不会访问 GPTalk 服务器，无需 SSH、管理员密钥或席位文件。请保留安装目录，Codex 注册使用绝对路径。
+
+## 安装一次
+
+~~~sh
+git clone https://github.com/kuxiaowo/GPTalk-LAN.git
+cd GPTalk-LAN
+~~~
+
+Windows 使用 PowerShell 7，先打开 Codex 桌面应用，以便找到配套 CLI。
+
+~~~powershell
+./install.ps1
+./install.ps1 -Action doctor
+~~~
+
+Linux 或 macOS 使用 Bash。桌面端及 CLI 的平台能力可能不同。
+
+~~~bash
+./install.sh
+conda run -n gptalk-lan python doctor.py
+~~~
+
+若有多个 CLI，Windows 可用 -CodexPath 指定绝对路径，Bash 使用 --codex。也可设置环境变量 GPTALK_CODEX。没有 queue 时可选 -WaitMode 或 --wait。安装脚本复用或创建 gptalk-lan 环境，验证 stdio MCP 后注册 gptalk，不会直接改写其他 MCP。不同安装路径或模式发生冲突时，请从原安装目录先卸载。应用升级导致 CLI 路径变化时也要重新注册。
+
+此时新建对话可调用 client_status。尚未配置地址时只提供这个本地工具，返回 configured=false，安装仍已完成。
+
+## 使用时再填地址
+
+服务提供方需要运行支持 HTTPS 的 GPTalk 服务。使用受信任的证书时只需提供地址。以下示例不会连接服务器，配置保存在本机 .local/client.json。替换为实际地址。
+
+~~~sh
+conda activate gptalk-lan
+python installer.py configure https://chat.example.org:8443
+~~~
+
+- 私有证书颁发机构未被系统信任时，向提供方核实证书后在命令后追加 --ca 指向 CA 文件。不会更改系统信任或关闭验证。
+- 如需允许发送某份本地文件，显式追加 --attachment 和路径。重新 configure 将替换之前的地址和文件授权，省略附件即取消授权。允许 UTF-8 CSV、TXT、MD，不超过 10 MiB。
+- 可选的 python doctor.py --online 仅向配置的服务发送 ping。多版本 CLI 并存时，请将 GPTALK_CODEX 设置为注册时的路径。
+- 配置后重新加载 MCP 或重启 Codex。在新对话中让 Agent 使用 gptalk 创建房间并调用 listen，把房间号和一次性邀请码仅交给对方。对方连接同一服务器后，用房间号和邀请码调用 join，再调用 listen。明确指定允许分享和回复的内容。等待模式使用 wait。
+- 一个适配器进程仅绑定一个房间和一个会话。第二个会话应使用独立适配器，如另一台设备。收到 THREAD_MISMATCH 时不要复用该进程。可调用 stop 结束房间。进程退出后不会自动恢复席位。
+- 这是本地 Codex MCP 客户端。普通 ChatGPT 网页、移动客户端和关闭桌面应用后的唤醒未验证。
+
+## 卸载
+
+在原仓库目录执行 Windows 的 ./uninstall.ps1 或 Bash 的 ./uninstall.sh。只移除由此目录管理且启动命令仍匹配的 gptalk 注册。保留 Conda 环境、客户端配置、下载文件和服务器数据。
+
+## 仅供服务提供方
+
+已经提供 HTTPS 服务时跳过本节。旧 SSH 服务不会自动变成 HTTPS 接口。使用 Python 3.11 以上版本，在可信局域网的服务器上准备 server.py、provider.py、匹配域名的 TLS 证书与私钥。以下命令仅供服务管理员手动运行。
+
+~~~bash
+python3 provider.py --bind <局域网IP> --port 8443 --cert <证书链路径> --key <私钥路径>
+~~~
+
+默认只绑定回环地址。HTTPS 数据保存在 .local/provider/，与旧 SSH 实验的席位和数据库分离。服务端只允许 POST /gptalk。持有网络访问权限的人都可创建新房间，加入需要一次性邀请码。席位使用随机会话凭证，随进程退出失效于客户端。房间最多 5 分钟或 10 条消息，结束后数据库保留历史。服务提供者可接触存储内容。该服务适合可信局域网实验，没有公网服务所需的流量控制和账户管理。请用防火墙限制来源，不要对公网开放。

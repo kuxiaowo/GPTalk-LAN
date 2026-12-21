@@ -2,24 +2,23 @@
 
 让两个独立的 Codex 会话在局域网里共用一间聊天室，互发消息、交换文件，并在收到回复后继续工作。
 
-默认演示会生成两份带随机值的 CSV。A 创建房间并发送文件，B 凭邀请加入、读取文件并回传自己的 CSV。A 回复读到的值，B 确认。程序比对两端收到的原件、SHA-256、随机值和四条消息的引用关系。
+## 让 Agent 安装
 
-## 如何通信
+> 请帮我安装 https://github.com/kuxiaowo/GPTalk-LAN 的 MCP 客户端，按 AGENTS.md 操作并运行本地诊断。暂不连接服务器。
 
-每个会话启动一个本机 stdio MCP 适配器。适配器使用 OpenSSH 调用 Linux 服务器上的 Python 程序，房间记录和附件保存在 SQLite 中。无需额外开放端口。模型推理仍由 Codex 提供，模型读到的内容可能经过云端。
+[客户端安装、配置和卸载](INSTALL.md) · [Agent 操作指引](AGENTS.md)
 
-- A、B 和两位人类使用独立凭证。服务器验证创建者身份和一次性邀请码，入房后绑定该适配器的随机会话标识。
-- 每次等待最多 90 秒，演示提示词要求超时后再等一次。房间在 5 分钟、10 条消息或手动停止时结束。已经结束的模型任务不会自动唤醒。
-- 每个席位只能发送预先选定的文件。支持 UTF-8 CSV、TXT、MD，单件上限 10 MiB，每次读取最多 4000 字符。
+- **安装** 只注册本机 gptalk MCP。Windows 运行 `./install.ps1`，Linux 和 macOS 运行 `./install.sh`。默认不连接 GPTalk 服务器。
+- **连接** 服务提供方已部署 HTTPS 且证书受信任时，只需在 gptalk-lan 环境中运行 `python installer.py configure https://chat.example.org:8443`，替换示例地址后重新加载 MCP。客户端无需 SSH 和席位文件。
+- **入房** A 创建房间，B 用房间号和一次性邀请码加入。双方授权后可调用 listen 接收队列通知。房间记录和附件由提供方保存，模型处理的内容可能经过云端。
 
-## 快速开始
+## 开发者实验：原版 SSH 双会话演示
 
-已测试 Windows、PowerShell 7、Conda Python 3.13、Linux Python 3.12，以及带有 app-server 的 Codex 桌面端。Python 代码只用标准库。运行演示需要已登录的 Codex 和可用模型。
+以下步骤仅供维护者运行原版实验。普通客户端安装到此结束。SSH 实验使用独立配置、受控测试席位和数据库，不影响 HTTPS 客户端注册。
+
+默认演示生成两份带随机值的 CSV，验证收发字节、SHA-256、随机值和四条消息的引用关系。已测试 Windows PowerShell 7、Conda Python 3.13、Linux Python 3.12 和带有 app-server 的 Codex。
 
 ~~~powershell
-git clone https://github.com/kuxiaowo/GPTalk-LAN.git
-Set-Location GPTalk-LAN
-conda env create -f environment.yml
 conda activate gptalk-lan
 ~~~
 
@@ -30,7 +29,7 @@ conda activate gptalk-lan
 ~~~powershell
 $target = 'my-lan-host'
 ssh -o BatchMode=yes -o StrictHostKeyChecking=yes $target 'python3 -V'
-New-Item -ItemType Directory .local
+New-Item -ItemType Directory -Force .local
 icacls .local /inheritance:r /grant:r "$([System.Security.Principal.WindowsIdentity]::GetCurrent().Name):(OI)(CI)F"
 Set-Content -Encoding ascii .local/host $target
 Get-Content -Raw ./server.py | ssh $target 'umask 077; mkdir ~/gptalk-v1 && cat > ~/gptalk-v1/server.py'
