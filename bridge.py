@@ -8,7 +8,8 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
-from settings import ssh_command
+from settings import BASE, ssh_command
+from transport import post
 from wake import Listener, thread_id
 
 
@@ -17,11 +18,13 @@ def rpc(config, op, **params):
         **params,
         "op": op,
         "room": config["room"],
-        "key": config["key"],
         "session": config.get("session", ""),
     }
     if op in ("create", "join"):
         request["invite"] = config["invite"]
+    if "url" in config:
+        return post(config, request)
+    request["key"] = config["key"]
     cmd = ssh_command("python3 gptalk-v1/server.py")
     data = subprocess.check_output(
         cmd, input=json.dumps(request).encode() + b"\n", timeout=110
@@ -62,11 +65,25 @@ def tools(role, wake=False):
             )
         ]
     )
-    return [
-        schema(
-            access,
-            access + " the configured private GPTalk room with local credentials",
-        ),
+    access_tools = (
+        [
+            schema("create", "Create a private room and return a one-use invitation"),
+            schema(
+                "join",
+                "Join with a room and invitation supplied by the user",
+                dict(room="string", invite="string"),
+                ["room", "invite"],
+            ),
+        ]
+        if role is None
+        else [
+            schema(
+                access,
+                access + " the configured private GPTalk room with local credentials",
+            ),
+        ]
+    )
+    return access_tools + [
         schema(
             "send",
             "Send one text, optionally attach your preselected file. Use unique mid per message.",
@@ -91,6 +108,7 @@ class Bridge:
         self.config = json.loads(path.read_text(encoding="utf8"))
         self.config["session"] = secrets.token_urlsafe(32)
         self.cursor = 0
+        self.bound = None
         self.listener = (
             Listener(wake_cli, lambda op, **kw: rpc(self.config, op, **kw))
             if wake_cli
@@ -98,6 +116,37 @@ class Bridge:
         )
 
     def dispatch(self, name, args, meta):
+        if "url" in self.config:
+            target = thread_id(meta)
+            if not target:
+                return {"error": "MISSING_THREAD_ID"}
+            if self.bound and target != self.bound:
+                return {"error": "THREAD_MISMATCH"}
+            if name in ("create", "join"):
+                if self.bound:
+                    return {"error": "ALREADY_BOUND"}
+                if name == "create":
+                    if "room" not in self.config or self.config.get("role") != "A":
+                        self.config.update(
+                            room=secrets.token_hex(6),
+                            invite=secrets.token_urlsafe(24),
+                            role="A",
+                        )
+                else:
+                    self.config.update(
+                        room=args["room"], invite=args["invite"], role="B"
+                    )
+                result = rpc(self.config, name)
+                success = "created" if name == "create" else "joined"
+                if result.get(success) == self.config["room"] and result.get(success):
+                    self.bound = target
+                    if self.listener:
+                        self.listener.target = target
+                    if name == "create":
+                        result["invite"] = self.config["invite"]
+                return result
+            if not self.bound:
+                return {"error": "JOIN_FIRST"}
         listener = self.listener
         if not listener:
             return self.call(name, args)
@@ -131,6 +180,8 @@ class Bridge:
                 return {"error": "send requires text and mid strings"}
             params = {k: args[k] for k in ("text", "reply", "mid") if k in args}
             if args.get("attach"):
+                if not cfg.get("staged"):
+                    return {"error": "NO_STAGED_FILE"}
                 p = Path(cfg["staged"])
                 if p.is_symlink() or not p.is_file() or p.stat().st_size > 10485760:
                     return {"error": "INVALID_STAGED_FILE"}
@@ -147,8 +198,17 @@ class Bridge:
             data = base64.b64decode(r["data"])
             if hashlib.sha256(data).hexdigest() != r["sha"]:
                 return {"error": "HASH_MISMATCH"}
+            if "url" in cfg:
+                import re
+
+                if not re.fullmatch(r"[0-9a-f]{12}", cfg["room"]) or not re.fullmatch(
+                    r"[\w -]{1,90}\.(csv|txt|md)", r["filename"], re.I
+                ):
+                    return {"error": "INVALID_FILE"}
             dest = self.path.parent / "received"
-            dest.mkdir(exist_ok=True)
+            if "url" in cfg:
+                dest = dest / cfg["room"]
+            dest.mkdir(parents=True, exist_ok=True)
             (dest / (str(seq) + "-" + Path(r["filename"]).name)).write_bytes(data)
             text = data.decode("utf-8-sig")
             offset = max(0, int(args.get("offset", 0)))
@@ -168,9 +228,20 @@ class Bridge:
         return result
 
 
-def serve(path, wake_cli=None):
-    bridge = Bridge(path, wake_cli)
-    catalog = tools(bridge.config["role"], bool(wake_cli))
+def serve(path, wake_cli=None, client=False):
+    bridge = Bridge(path, wake_cli) if not client or path.is_file() else None
+    catalog = (
+        tools(None if client else bridge.config["role"], bool(wake_cli))
+        if bridge
+        else []
+    )
+    if client:
+        catalog.append(
+            schema(
+                "client_status",
+                "Check local GPTalk setup without connecting to a server.",
+            )
+        )
     for line in sys.stdin.buffer:
         msg = json.loads(line)
         if "id" not in msg:
@@ -188,9 +259,17 @@ def serve(path, wake_cli=None):
             answer["result"] = {"tools": catalog}
         elif method == "tools/call":
             try:
-                result = bridge.dispatch(
-                    p["name"], p.get("arguments", {}), p.get("_meta")
-                )
+                if client and p["name"] == "client_status":
+                    result = {
+                        "configured": bridge is not None,
+                        "mode": "wake" if wake_cli else "wait",
+                    }
+                elif not bridge:
+                    result = {"error": "NOT_CONFIGURED"}
+                else:
+                    result = bridge.dispatch(
+                        p["name"], p.get("arguments", {}), p.get("_meta")
+                    )
             except Exception as e:
                 result = {"error": type(e).__name__}
             answer["result"] = {
@@ -208,7 +287,11 @@ def serve(path, wake_cli=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("seat", type=Path)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("seat", type=Path, nargs="?")
+    group.add_argument("--client", action="store_true")
     parser.add_argument("--wake-cli", type=Path)
     opts = parser.parse_args()
-    serve(opts.seat, opts.wake_cli)
+    serve(
+        BASE / "client.json" if opts.client else opts.seat, opts.wake_cli, opts.client
+    )

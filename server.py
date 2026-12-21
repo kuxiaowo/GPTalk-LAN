@@ -1,4 +1,4 @@
-"""One authenticated request per SSH session. No TCP listener."""
+"""Room transactions for the SSH adapter and optional HTTPS provider."""
 
 import base64
 import hashlib
@@ -25,18 +25,35 @@ def check(ok, error):
         raise ValueError(error)
 
 
-def run(q):
+def run(q, *, web_dir=None):
     op, room = q["op"], q["room"]
     check(re.fullmatch("[a-zA-Z0-9_-]{6,64}", room), "INVALID_ROOM")
-    keys = json.loads((BASE / "keys.json").read_text())
-    role = next(
-        (k for k, v in keys.items() if hmac.compare_digest(v, digest(q["key"]))), None
-    )
-    check(role, "UNAUTHORIZED")
-    human = role.startswith("human_")
-    who = role[-1]
-    lease = digest(q.get("session", ""))
-    db = sqlite3.connect(BASE / "rooms.db", timeout=8)
+    if web_dir is not None:
+        # Only create/join assign a seat. Further calls must match its secret lease.
+        check(re.fullmatch(r"[0-9a-f]{12}", room), "INVALID_ROOM")
+        check(re.fullmatch(r"[A-Za-z0-9_-]{43}", q["session"]), "INVALID_SESSION")
+        role = "A" if op == "create" else "B" if op == "join" else None
+        human = False
+        lease = digest(q["session"])
+        who = role
+    else:
+        keys = json.loads((BASE / "keys.json").read_text())
+        role = next(
+            (k for k, v in keys.items() if hmac.compare_digest(v, digest(q["key"]))),
+            None,
+        )
+        check(role, "UNAUTHORIZED")
+        human = role.startswith("human_")
+        who = role[-1]
+        lease = digest(q.get("session", ""))
+    db = sqlite3.connect((web_dir or BASE) / "rooms.db", timeout=8)
+    try:
+        return transact(db, q, op, room, role, human, lease, who, web_dir)
+    finally:
+        db.close()
+
+
+def transact(db, q, op, room, role, human, lease, who, web_dir):
     db.row_factory = sqlite3.Row
     db.executescript(
         """
@@ -79,9 +96,14 @@ def run(q):
             if r["B"] == lease:
                 return {"joined": room}
             check(not r["B"], "SEAT_BUSY")
+            if web_dir is not None:
+                check(r["A"] != lease, "SEAT_BUSY")
             check(hmac.compare_digest(r["invite"], digest(q["invite"])), "BAD_INVITE")
             db.execute("UPDATE rooms SET B=?,invite=NULL WHERE room=?", (lease, room))
             return {"joined": room}
+        if web_dir is not None:
+            who = next((seat for seat in ("A", "B") if r[seat] == lease), None)
+            check(who, "NOT_MEMBER")
         check(r[who] and (human or r[who] == lease), "NOT_MEMBER")
         if op == "stop":
             db.execute("UPDATE rooms SET stopped=1 WHERE room=?", (room,))

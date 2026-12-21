@@ -1,0 +1,235 @@
+"""GPTalk provisioning. No credentials are passed in command-line arguments."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+from settings import BASE
+
+ROOT = BASE.parent
+RECORD = BASE / "gptalk.install.json"
+PROFILE = BASE / "client.json"
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def private_dir():
+    os.umask(0o077)
+    require(
+        not BASE.is_symlink() and not getattr(BASE, "is_junction", lambda: False)(),
+        "Unsafe .local directory",
+    )
+    if not BASE.exists():
+        BASE.mkdir(mode=0o700)
+        if os.name == "nt":
+            who = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"])
+            sid = re.search(rb"S-1-[0-9-]+", who)[0].decode()
+            subprocess.run(
+                [
+                    "icacls",
+                    str(BASE),
+                    "/inheritance:r",
+                    "/grant:r",
+                    f"*{sid}:(OI)(CI)F",
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+    if os.name != "nt":
+        require(BASE.stat().st_mode & 0o077 == 0, "Restrict .local permissions to 0700")
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def codex(path):
+    value = path or os.getenv("GPTALK_CODEX") or shutil.which("codex")
+    require(
+        value and Path(value).is_file(), "Supply --codex with the path to the Codex CLI"
+    )
+    return str(Path(value).absolute())
+
+
+def cli(exe, *args):
+    p = subprocess.run(
+        [exe, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=30
+    )
+    require(
+        p.returncode == 0,
+        "Codex command failed: "
+        + " ".join(args[:2])
+        + "; check CLI version and config",
+    )
+    return p.stdout
+
+
+def matches(row, cmd):
+    transport = row.get("transport", {})
+    return (
+        transport.get("type") == "stdio"
+        and transport.get("command") == cmd[0]
+        and transport.get("args") == cmd[1:]
+    )
+
+
+def entrypoint(action):
+    try:
+        action()
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+    ) as e:
+        sys.exit(
+            "GPTalk: "
+            + (str(e) if isinstance(e, (RuntimeError, OSError)) else type(e).__name__)
+        )
+
+
+def registration(exe):
+    rows = json.loads(cli(exe, "mcp", "list", "--json"))
+    return next((r for r in rows if r["name"] == "gptalk"), None)
+
+
+def command(exe, wake):
+    return [sys.executable, "-B", str(ROOT / "bridge.py"), "--client"] + (
+        ["--wake-cli", exe] if wake else []
+    )
+
+
+def probe(cmd):
+    packets = [
+        dict(id=1, method="initialize", params={"protocolVersion": "2025-06-18"}),
+        dict(method="notifications/initialized"),
+        dict(id=2, method="tools/list"),
+        dict(
+            id=3, method="tools/call", params={"name": "client_status", "arguments": {}}
+        ),
+    ]
+    raw = "".join(json.dumps({"jsonrpc": "2.0", **m}) + "\n" for m in packets)
+    output = subprocess.check_output(cmd, input=raw.encode(), timeout=15)
+    init, listing, status = [json.loads(x)["result"] for x in output.splitlines()]
+    names = {x["name"] for x in listing["tools"]}
+    require(
+        init["serverInfo"]["name"] == "gptalk"
+        and "client_status" in names
+        and not status.get("isError"),
+        "MCP handshake failed",
+    )
+    info = json.loads(status["content"][0]["text"])
+    if info["configured"]:
+        require({"join", "create", "history", "send"} <= names, "Missing room tools")
+    print(
+        "MCP OK:",
+        info["mode"],
+        (
+            "address configured"
+            if info["configured"]
+            else "no address configured (offline)"
+        ),
+    )
+
+
+def install(exe, wake):
+    private_dir()
+    if wake:
+        require(
+            b"--thread" in cli(exe, "queue", "--help"), "Upgrade Codex or use --wait"
+        )
+    row = registration(exe)
+    cmd = command(exe, wake)
+    if row:
+        require(
+            RECORD.exists()
+            and read(RECORD) == cmd
+            and matches(row, cmd)
+            and row["enabled"],
+            "Existing gptalk entry differs or is unmanaged; not overwriting",
+        )
+        probe(cmd)
+        print("Already installed")
+        return
+    probe(cmd)
+    RECORD.write_text(json.dumps(cmd), encoding="utf8")
+    cli(exe, "mcp", "add", "gptalk", "--", *cmd)
+    row = registration(exe)
+    require(
+        row and matches(row, cmd) and row["enabled"], "Registration verification failed"
+    )
+    print("Registered gptalk. Open a new Codex chat after configuration.")
+
+
+def uninstall(exe):
+    row = registration(exe)
+    if not row:
+        print("Already unregistered")
+        return
+    require(
+        RECORD.exists() and matches(row, read(RECORD)),
+        "Unmanaged or changed registration; not removing",
+    )
+    cli(exe, "mcp", "remove", "gptalk")
+    require(not registration(exe), "Removal failed")
+    RECORD.unlink()
+    print("Removed gptalk. Local files, configuration and Conda environment retained.")
+
+
+def configure(args):
+    from transport import endpoint
+
+    private_dir()
+    url = endpoint(args.address)
+    profile = {"url": url}
+    if args.attachment:
+        path = args.attachment.resolve(strict=True)
+        require(
+            path.is_file()
+            and path.suffix.lower() in (".csv", ".md", ".txt")
+            and path.stat().st_size <= 10485760,
+            "Invalid attachment",
+        )
+        profile["staged"] = str(path)
+    if args.ca:
+        profile["ca"] = str(args.ca.resolve(strict=True))
+    temp = PROFILE.with_suffix(".tmp")
+    with temp.open("x", encoding="utf8") as output:
+        json.dump(profile, output)
+    temp.replace(PROFILE)
+    print("Local address saved. Reload MCP before using the room.")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="mode", required=True)
+    for mode in ("install", "uninstall"):
+        sub = commands.add_parser(mode)
+        sub.add_argument("--codex")
+        if mode == "install":
+            sub.add_argument("--wait", action="store_true")
+    sub = commands.add_parser("configure")
+    sub.add_argument("address")
+    sub.add_argument("--attachment", type=Path)
+    sub.add_argument("--ca", type=Path)
+    args = parser.parse_args()
+    if args.mode == "configure":
+        return configure(args)
+    exe = codex(args.codex)
+    if args.mode == "uninstall":
+        return uninstall(exe)
+    install(exe, not args.wait)
+
+
+if __name__ == "__main__":
+    entrypoint(main)
