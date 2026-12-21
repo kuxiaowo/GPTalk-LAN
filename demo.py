@@ -24,11 +24,14 @@ TASK = {
 }
 
 
-def run(exe, room, role, prompt):
+def run(exe, room, role, prompt, on_idle=None):
+    wake = on_idle is not None
     folder = BASE / room / role
     cwd = folder / "empty"
     cwd.mkdir(exist_ok=True)
-    allow = ",".join(t["name"] + '={approval_mode="approve"}' for t in tools(role))
+    allow = ",".join(
+        t["name"] + '={approval_mode="approve"}' for t in tools(role, wake)
+    )
     config = (
         'mcp_servers.gptalk={command="'
         + Path(sys.executable).as_posix()
@@ -36,12 +39,13 @@ def run(exe, room, role, prompt):
         + (ROOT / "bridge.py").as_posix()
         + '","'
         + (folder / "seat.json").as_posix()
+        + ('","--wake-cli","' + Path(exe).as_posix() if wake else "")
         + '"],enabled=true,tool_timeout_sec=125,tools={'
         + allow
         + "}}"
     )
     proc = sp.Popen(
-        [exe, "app-server", "-c", config],
+        [exe, "app-server", "-c", config, "-c", 'model_reasoning_effort="low"'],
         stdin=-1,
         stdout=-1,
         stderr=open(folder / "err", "w"),
@@ -102,7 +106,7 @@ def run(exe, room, role, prompt):
                     dict(
                         cwd=str(cwd),
                         model=MODEL,
-                        ephemeral=True,
+                        ephemeral=not wake,
                         approvalPolicy="never",
                         sandbox="read-only",
                     ),
@@ -146,7 +150,16 @@ def run(exe, room, role, prompt):
                     if tool == "create" and ok:
                         READY.set()
             elif k == "turn/completed":
-                events.append(dict(status=a["turn"]["status"]))
+                if a["threadId"] != tid:
+                    raise RuntimeError("Unexpected thread")
+                events.append(dict(status=a["turn"]["status"], turn=a["turn"]["id"]))
+                if on_idle:
+                    if not any(e.get("tool") == "listen" and e["ok"] for e in events):
+                        raise RuntimeError("Listener did not start")
+                    on_idle()
+                    on_idle = None
+                    end = time.monotonic() + 75
+                    continue
                 print(role, a["turn"]["status"], flush=True)
                 break
     finally:
