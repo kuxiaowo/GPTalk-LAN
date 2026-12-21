@@ -11,8 +11,9 @@ import sys
 import time
 from pathlib import Path
 
+from attachments import MAX_BYTES, valid_name
+
 BASE = Path(__file__).resolve().parent
-MAX = 10 * 1024 * 1024
 ROOM_TTL_SECONDS = 60 * 60
 os.umask(0o077)
 
@@ -67,7 +68,7 @@ def transact(db, q, op, room, role, human, lease, who, web_dir):
       PRIMARY KEY(room,seq), UNIQUE(room,sender,mid), UNIQUE(room,sender,reply));
     """
     )
-    cols = "seq,sender,text,reply,filename,sha,ts"
+    cols = "seq,sender,text,reply,filename,sha,ts,length(body) AS size_bytes"
     with db:
         db.execute("BEGIN IMMEDIATE")
         r = db.execute("SELECT * FROM rooms WHERE room=?", (room,)).fetchone()
@@ -141,13 +142,9 @@ def transact(db, q, op, room, role, human, lease, who, web_dir):
             name = q.get("filename")
             body = sha = None
             if name:
-                check(
-                    re.fullmatch(r"[\w -]{1,90}\.(csv|txt|md)", name, re.I),
-                    "BAD_FILENAME",
-                )
+                check(valid_name(name), "BAD_FILENAME")
                 body = base64.b64decode(q["data"], validate=True)
-                check(len(body) <= MAX, "TOO_LARGE")
-                body.decode("utf-8-sig")
+                check(len(body) <= MAX_BYTES, "TOO_LARGE")
                 sha = hashlib.sha256(body).hexdigest()
             old = db.execute(
                 "SELECT * FROM messages WHERE room=? AND sender=? AND mid=?",

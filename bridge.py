@@ -2,12 +2,12 @@
 
 import argparse
 import base64
-import hashlib
 import json
 from pathlib import Path
 import secrets
 import subprocess
 import sys
+from attachments import MAX_BYTES, save_download, valid_name
 from settings import BASE, ssh_command
 from transport import post
 from wake import Listener, thread_id
@@ -92,9 +92,9 @@ def tools(role, wake=False):
         ),
         *receive,
         schema(
-            "read_file",
-            "Download the received file at message seq. Offset in characters.",
-            dict(seq="integer", offset="integer"),
+            "download_file",
+            "Save the attachment from message seq to local disk. Returns a verified path and metadata only. Never execute downloaded files.",
+            dict(seq="integer"),
             ["seq"],
         ),
         schema("history", "Show the shared transcript"),
@@ -183,43 +183,26 @@ class Bridge:
                 if not cfg.get("staged"):
                     return {"error": "NO_STAGED_FILE"}
                 p = Path(cfg["staged"])
-                if p.is_symlink() or not p.is_file() or p.stat().st_size > 10485760:
+                if (
+                    not valid_name(p.name)
+                    or p.is_symlink()
+                    or not p.is_file()
+                    or p.stat().st_size > MAX_BYTES
+                ):
                     return {"error": "INVALID_STAGED_FILE"}
                 params.update(
                     filename=p.name, data=base64.b64encode(p.read_bytes()).decode()
                 )
         elif name == "wait":
             params["after"] = self.cursor
-        elif name == "read_file":
-            seq = int(args["seq"])
-            r = rpc(cfg, "file", seq=seq)
-            if "error" in r:
-                return r
-            data = base64.b64decode(r["data"])
-            if hashlib.sha256(data).hexdigest() != r["sha"]:
-                return {"error": "HASH_MISMATCH"}
-            if "url" in cfg:
-                import re
-
-                if not re.fullmatch(r"[0-9a-f]{12}", cfg["room"]) or not re.fullmatch(
-                    r"[\w -]{1,90}\.(csv|txt|md)", r["filename"], re.I
-                ):
-                    return {"error": "INVALID_FILE"}
-            dest = self.path.parent / "received"
-            if "url" in cfg:
-                dest = dest / cfg["room"]
-            dest.mkdir(parents=True, exist_ok=True)
-            (dest / (str(seq) + "-" + Path(r["filename"]).name)).write_bytes(data)
-            text = data.decode("utf-8-sig")
-            offset = max(0, int(args.get("offset", 0)))
-            part = text[offset : offset + 4000]
-            return dict(
-                filename=r["filename"],
-                content=part,
-                next_offset=offset + len(part),
-                eof=offset + len(part) >= len(text),
-                verified=True,
-            )
+        elif name == "download_file":
+            seq = args.get("seq")
+            if type(seq) is not int or seq < 1:
+                return {"error": "INVALID_SEQUENCE"}
+            result = rpc(cfg, "file", seq=seq)
+            if "error" in result:
+                return {"error": result["error"]}
+            return save_download(self.path.parent, cfg["room"], seq, result)
         elif name not in ("create", "join", "stop", "history"):
             return {"error": "UNKNOWN_TOOL"}
         result = rpc(cfg, name, **params)
@@ -253,7 +236,7 @@ def serve(path, wake_cli=None, client=False):
             answer["result"] = dict(
                 protocolVersion=p["protocolVersion"],
                 capabilities={"tools": {}},
-                serverInfo={"name": "gptalk", "version": "1.0"},
+                serverInfo={"name": "gptalk", "version": "1.1"},
             )
         elif method == "tools/list":
             answer["result"] = {"tools": catalog}

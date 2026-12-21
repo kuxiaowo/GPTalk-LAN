@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-import secrets
 import shutil
 import ssl
 import subprocess
@@ -22,7 +21,13 @@ from transport import endpoint, post
 class InstallerTests(unittest.TestCase):
     def test_offline_mcp(self):
         with tempfile.TemporaryDirectory() as d:
-            for f in ["bridge.py", "settings.py", "transport.py", "wake.py"]:
+            for f in [
+                "attachments.py",
+                "bridge.py",
+                "settings.py",
+                "transport.py",
+                "wake.py",
+            ]:
                 shutil.copyfile(installer.ROOT / f, Path(d) / f)
             installer.probe(
                 [sys.executable, "-B", str(Path(d) / "bridge.py"), "--client"]
@@ -125,8 +130,10 @@ class RoomTests(unittest.TestCase):
             folder = root / name
             folder.mkdir()
             profile = folder / "client.json"
-            sample = folder / (name + ".csv")
-            sample.write_bytes(("id\n" + name).encode())
+            sample = folder / ("预算 2.0.xlsx" if name == "b" else name + ".csv")
+            sample.write_bytes(
+                b"PK\x03\x04\x00\xff" if name == "b" else ("id\n" + name).encode()
+            )
             profile.write_text(json.dumps(dict(self.cfg, staged=str(sample))))
             self.clients.append(Bridge(profile))
 
@@ -147,8 +154,8 @@ class RoomTests(unittest.TestCase):
         self.assertEqual(
             a.dispatch("history", {}, self.other)["error"], "THREAD_MISMATCH"
         )
-        for n, (src, dst, first, second, name) in enumerate(
-            [(a, b, self.a, self.b, "a"), (b, a, self.b, self.a, "b")], 1
+        for n, (src, dst, first, second) in enumerate(
+            [(a, b, self.a, self.b), (b, a, self.b, self.a)], 1
         ):
             self.assertEqual(
                 src.dispatch("send", dict(text="ok", mid=str(n), attach=True), first)[
@@ -156,10 +163,26 @@ class RoomTests(unittest.TestCase):
                 ],
                 n,
             )
-            self.assertEqual(dst.dispatch("wait", {}, second)["message"]["seq"], n)
+            msg = dst.dispatch("wait", {}, second)["message"]
+            self.assertEqual(msg["seq"], n)
+            payload = Path(src.config["staged"]).read_bytes()
+            self.assertEqual(msg["size_bytes"], len(payload))
+            self.assertNotIn("data", msg)
+            self.assertFalse((dst.path.parent / "received").exists())
+            self.assertEqual(rpc(x.config, "file", seq=n)["error"], "NOT_MEMBER")
+            receipt = dst.dispatch("download_file", {"seq": n}, second)
+            self.assertEqual(Path(receipt["path"]).read_bytes(), payload)
+            self.assertEqual(receipt["sha256"], msg["sha"])
+            self.assertNotIn("content", receipt)
+            self.assertNotIn("data", receipt)
+            self.assertEqual(dst.dispatch("download_file", {"seq": n}, second), receipt)
+            saved = Path(receipt["path"])
+            saved.write_bytes(b"local edit")
             self.assertEqual(
-                dst.dispatch("read_file", {"seq": n}, second)["content"], "id\n" + name
+                dst.dispatch("download_file", {"seq": n}, second)["error"],
+                "DESTINATION_CONFLICT",
             )
+            self.assertEqual(saved.read_bytes(), b"local edit")
         a.dispatch("stop", {}, self.a)
         self.assertEqual(
             b.dispatch("send", dict(mid="3", text="ok"), self.b)["error"], "STOPPED"
