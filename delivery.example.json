@@ -1,4 +1,6 @@
 {
+  "cooldown_seconds": 60,
+  "handoff_seconds": 5,
   "room_seconds": 3600,
   "capacity": 20,
   "invite_seconds": 600,

@@ -6,8 +6,8 @@ from installer import (
     RECORD,
     cli,
     codex,
-    command,
     entrypoint,
+    is_client_command,
     matches,
     probe,
     read,
@@ -27,7 +27,7 @@ def main():
     require(row and RECORD.exists() and row["enabled"], "No enabled local installation")
     cmd = read(RECORD)
     require(
-        cmd == command() and matches(row, cmd),
+        is_client_command(cmd) and matches(row, cmd),
         "MCP registration differs from this environment",
     )
     probe(cmd)
