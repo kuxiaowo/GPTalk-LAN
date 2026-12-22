@@ -74,7 +74,7 @@ def tools(role, wake=False):
         else [
             schema(
                 "wait",
-                "Wait up to 90 seconds for next incoming message. On timeout call again.",
+                "Wait for the next incoming message until the configured timeout.",
             )
         ]
     )
@@ -351,6 +351,7 @@ class Client:
                 rid = seat.config["room"]
                 seat.config.pop("invite", None)
                 seat.config["role"] = result["member_id"]
+                seat.config["wait_seconds"] = self.options["wait_seconds"]
                 seat.config["yolo"] = rid in self.options["yolo_rooms"]
                 result["yolo"] = seat.config["yolo"]
                 # The provider owns expiry because the owner can extend a room.
@@ -601,6 +602,8 @@ class Bridge:
                 )
         elif name == "wait":
             params["after"] = self.cursor
+            if "binding" in cfg:
+                params["seconds"] = cfg["wait_seconds"]
         elif name == "download_file":
             by = "file_id" if "file_id" in args else "seq"
             seq = args.get(by)
@@ -684,6 +687,7 @@ def serve_tools(bridge, catalog, client=False, wake_cli=None):
             try:
                 if client and p["name"] == "client_status":
                     result = {
+                        "version": "2.0",
                         "configured": bridge is not None,
                         "shared_host": bool(
                             wake_cli
