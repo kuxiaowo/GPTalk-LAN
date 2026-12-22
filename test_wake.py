@@ -82,6 +82,21 @@ class WakeTests(unittest.TestCase):
         with self.assertRaises(ConnectionError):
             notify("unused", self.target, "123456abcdef")
 
+    def test_v2_long_poll_retries_network_timeouts(self):
+        self.listener.group = True
+        self.rpc.side_effect = [TimeoutError() for _ in range(4)] + [{"stopped": True}]
+        with patch.object(self.listener.cancel, "wait"):
+            self.listener.listen()
+        self.assertEqual(self.rpc.call_count, 5)
+        self.assertTrue(self.listener.cancel.is_set())
+        from transport import post
+
+        with patch("transport.http.client.HTTPConnection") as connection:
+            connection.return_value.getresponse.return_value.status = 200
+            connection.return_value.getresponse.return_value.read.return_value = b"{}"
+            post({"url": "http://127.0.0.1"}, {"op": "v2_wait", "seconds": 90})
+            self.assertGreater(connection.call_args.kwargs["timeout"], 90)
+
     def test_binding_requires_verified_join(self):
         with TemporaryDirectory() as d, patch("bridge.rpc") as rpc:
             path = Path(d) / "seat.json"

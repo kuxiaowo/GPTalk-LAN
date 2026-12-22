@@ -256,6 +256,97 @@ class Client:
         self.rooms = {}
         self.explicit = set()
 
+    def marker(self, target, rid):
+        return self.path.parent / "members" / f"{target}.{rid}.active"
+
+    def record(self, seat, paused):
+        path = seat.marker
+        content = seat.generation + (" paused" if paused else " active")
+        temp = path.with_suffix("." + secrets.token_hex(12))
+        with temp.open("x", encoding="ascii") as f:
+            f.write(content)
+        temp.replace(path)
+
+    def bind(self, target, seat, result, paused=False):
+        seat.bound = target
+        seat.marker = self.marker(target, seat.config["room"])
+        seat.generation = secrets.token_hex(16)
+        self.record(seat, paused)
+        if seat.listener:
+            seat.listener.target = target
+            seat.listener.owns_binding = lambda: self.current(seat)
+            if paused:
+                seat.listener.paused.set()
+        rid = seat.config["room"]
+        seat.config.pop("invite", None)
+        seat.config["role"] = result["member_id"]
+        seat.config["wait_seconds"] = self.options["wait_seconds"]
+        seat.config["yolo"] = rid in self.options["yolo_rooms"]
+        result["yolo"] = seat.config["yolo"]
+        # The provider owns expiry because the owner can extend a room.
+        seat.expires = float("inf")
+        if seat.listener:
+            seat.listener.options = self.options
+            seat.listener.group = True
+            seat.listener.room = rid
+            seat.listener.expires = seat.expires
+        if any(owner == target for owner, _ in self.rooms):
+            self.explicit.add(target)
+        self.rooms[target, rid] = seat
+        if seat.listener and not paused:
+            # Registration already succeeded. Preserve the invitation
+            # even if this machine cannot start a worker.
+            try:
+                result.update(seat.listener.start())
+            except RuntimeError as exc:
+                seat.listener.error = type(exc).__name__
+                result.update(seat.listener.status())
+
+    @staticmethod
+    def current(seat):
+        try:
+            return seat.marker.read_text(encoding="ascii").startswith(
+                seat.generation + " "
+            )
+        except OSError:
+            return False
+
+    def restore(self, target, requested):
+        directory = self.path.parent / "members"
+        if not directory.is_dir() or linked(directory):
+            return
+        ids = {path.name.split(".")[1] for path in directory.glob(target + ".*.active")}
+        if isinstance(requested, str):
+            ids.add(requested)
+        for rid in ids:
+            if not re.fullmatch("[a-f0-9]{12}", rid) or (target, rid) in self.rooms:
+                continue
+            seat = Bridge(self.path, self.wake_cli)
+            identity = hashlib.sha256(
+                json.dumps([seat.config["url"], target, rid]).encode()
+            ).hexdigest()
+            key = directory / (identity + ".key")
+            marker = self.marker(target, rid)
+            if not key.is_file() or linked(key) or linked(marker):
+                continue
+            paused = marker.exists() and marker.read_text(encoding="ascii").endswith(
+                " paused"
+            )
+            seat.config.update(
+                room=rid, binding=identity, session=key.read_text(encoding="ascii")
+            )
+            # Status never reactivates a member who deliberately left.
+            try:
+                state = rpc(seat.config, "status")
+            except (OSError, ValueError):
+                if requested == rid:
+                    raise
+                continue
+            if state.get("active"):
+                self.bind(target, seat, state, paused)
+            elif state.get("error") in ("NO_ROOM", "NOT_MEMBER"):
+                marker.unlink(missing_ok=True)
+
     def drop(self, key):
         seat = self.rooms.pop(key)
         if seat.listener:
@@ -266,10 +357,14 @@ class Client:
         if not target:
             return {"error": "MISSING_THREAD_ID"}
         for key, seat in list(self.rooms.items()):
-            if time.monotonic() >= seat.expires or (
-                seat.listener and seat.listener.cancel.is_set()
+            if (
+                not self.current(seat)
+                or time.monotonic() >= seat.expires
+                or (seat.listener and seat.listener.cancel.is_set())
             ):
                 self.drop(key)
+        if name != "join":
+            self.restore(target, args.get("room"))
         mine = {
             room: seat for (owner, room), seat in self.rooms.items() if owner == target
         }
@@ -297,7 +392,7 @@ class Client:
                         ),
                         yolo=seat.config["yolo"],
                         **state,
-                        **(seat.listener.status() if seat.listener else {})
+                        **(seat.listener.status() if seat.listener else {}),
                     )
                 )
             return {"rooms": rows}
@@ -348,30 +443,7 @@ class Client:
                 }
             result = seat.dispatch(name, args, meta)
             if seat.bound:
-                rid = seat.config["room"]
-                seat.config.pop("invite", None)
-                seat.config["role"] = result["member_id"]
-                seat.config["wait_seconds"] = self.options["wait_seconds"]
-                seat.config["yolo"] = rid in self.options["yolo_rooms"]
-                result["yolo"] = seat.config["yolo"]
-                # The provider owns expiry because the owner can extend a room.
-                seat.expires = float("inf")
-                if seat.listener:
-                    seat.listener.options = self.options
-                    seat.listener.group = True
-                    seat.listener.room = rid
-                    seat.listener.expires = seat.expires
-                if mine:
-                    self.explicit.add(target)
-                self.rooms[target, rid] = seat
-                if seat.listener:
-                    # Registration already succeeded. Preserve the invitation
-                    # even if this machine cannot start a worker.
-                    try:
-                        result.update(seat.listener.start())
-                    except RuntimeError as exc:
-                        seat.listener.error = type(exc).__name__
-                        result.update(seat.listener.status())
+                self.bind(target, seat, result)
             return result
         if "room" not in args:
             if not mine:
@@ -410,7 +482,7 @@ class Client:
                         k: args[k]
                         for k in ("start", "end", "count_only", "sender")
                         if k in args
-                    }
+                    },
                 )
         elif name in (
             "invite",
@@ -439,7 +511,7 @@ class Client:
                         "seconds",
                     )
                     if k in args
-                }
+                },
             )
             if name == "room_info":
                 result["yolo"] = seat.config["yolo"]
@@ -447,18 +519,22 @@ class Client:
             result = rpc(seat.config, "leave")
         elif name == "pause" and seat.listener:
             result = seat.listener.pause()
+            self.record(seat, True)
         else:
             result = seat.dispatch(
                 "listen" if name == "resume" else name, args, meta, defer=defer
             )
             if isinstance(result, Future):
                 return result
+        if name in ("listen", "resume") and result.get("listening"):
+            self.record(seat, False)
         if (
             result.get("left") == room
             or result.get("stopped")
             or result.get("active") is False
             or result.get("error") in ("STOPPED", "NOT_MEMBER", "NO_ROOM")
         ):
+            seat.marker.unlink(missing_ok=True)
             self.drop((target, room))
         return {**result, "room": room}
 
@@ -509,7 +585,7 @@ class Bridge:
                             "capacity",
                         )
                         if k in args
-                    }
+                    },
                 )
                 success = "created" if name == "create" else "joined"
                 if result.get(success) == self.config["room"] and result.get(success):

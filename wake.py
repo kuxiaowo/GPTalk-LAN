@@ -112,6 +112,8 @@ class Listener:
         self.next_notice = 0
         self.notice_error = None
         self.last_notice = None
+        self.retry_error = None
+        self.owns_binding = lambda: True
         self.last_queued = 0
         self.grace_until = 0
         self.target = None
@@ -132,7 +134,7 @@ class Listener:
             waiting=self.pending is not None,
             last_queued=self.last_queued,
             last_delivered=self.cursor,
-            last_error=self.error or self.notice_error,
+            last_error=self.error or self.retry_error or self.notice_error,
             last_notice=self.last_notice,
         )
 
@@ -266,7 +268,7 @@ class Listener:
     def _poll(self):
         failures = 0
         while not self.cancel.is_set():
-            if time.monotonic() >= self.expires:
+            if not self.owns_binding() or time.monotonic() >= self.expires:
                 self.cancel.set()
                 return
             if self.paused.is_set():
@@ -277,9 +279,14 @@ class Listener:
                 result = self.request(
                     "wait", after=after, seconds=self.options["poll_seconds"]
                 )
-                if self.cancel.is_set() or result.get("stopped"):
+                if (
+                    self.cancel.is_set()
+                    or not self.owns_binding()
+                    or result.get("stopped")
+                ):
                     self.cancel.set()
                     return
+                self.retry_error = None
                 if result.get("error"):
                     self.error = result["error"]
                     return
@@ -298,12 +305,19 @@ class Listener:
                     return
             except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
                 failures += 1
+                if self.group and isinstance(exc, OSError):
+                    self.retry_error = type(exc).__name__
+                    self.cancel.wait(min(30, failures))
+                    continue
                 if failures >= 3:
                     self.error = type(exc).__name__
                     return
                 self.cancel.wait(failures)
                 continue
             if self.room:
+                if not self.owns_binding():
+                    self.cancel.set()
+                    return
                 failures = 0
                 self.direct_delivery(result)
                 continue
