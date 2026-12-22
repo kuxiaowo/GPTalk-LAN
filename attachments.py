@@ -36,12 +36,15 @@ def linked(path):
     return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
 
 
-def save_download(base, room, seq, packet):
+def save_download(base, room, seq, packet, *, group=False):
     name = packet["filename"]
     if not valid_name(name) or not re.fullmatch("[a-zA-Z0-9_-]{6,64}", room):
         return {"error": "INVALID_FILE"}
     if type(seq) is not int or seq < 1:
         return {"error": "INVALID_SEQUENCE"}
+    file_id = packet.get("file_id") if group else None
+    if file_id is not None and (type(file_id) is not int or file_id < 1):
+        return {"error": "INVALID_FILE_ID"}
     try:
         data = base64.b64decode(packet["data"], validate=True)
     except (TypeError, ValueError):
@@ -57,7 +60,11 @@ def save_download(base, room, seq, packet):
         if linked(dest):
             return {"error": "UNSAFE_DESTINATION"}
         dest.mkdir(mode=0o700, exist_ok=True)
-    path = dest / f"{seq}-{name}"
+    if group:
+        prefix = f"file-{file_id}" if file_id is not None else f"message-{seq}"
+    else:
+        prefix = str(seq)
+    path = dest / f"{prefix}-{name}"
     # Publish only a complete verified file. Do not replace existing local edits.
     with NamedTemporaryFile(dir=dest, delete=False) as temp:
         pending = Path(temp.name)
@@ -79,7 +86,7 @@ def save_download(base, room, seq, packet):
         finally:
             temp.close()
             pending.unlink(missing_ok=True)
-    return dict(
+    result = dict(
         seq=seq,
         filename=name,
         path=str(path),
@@ -87,3 +94,6 @@ def save_download(base, room, seq, packet):
         sha256=sha,
         verified=True,
     )
+    if file_id is not None:
+        result["file_id"] = file_id
+    return result

@@ -33,10 +33,11 @@ class MultiRoomTests(unittest.TestCase):
         self.a, self.b, self.c = [{"threadId": str(uuid4())} for _ in range(3)]
 
     def close_rooms(self):
-        for seat in list(self.client.rooms.values()):
-            if seat.listener:
-                seat.listener.close()
-            rpc(seat.config, "stop")
+        try:
+            for seat in list(self.client.rooms.values()):
+                rpc(seat.config, "stop")
+        finally:
+            self.client.close()
 
     def call(self, who, op, **args):
         return self.client.dispatch(op, args, who)
@@ -165,6 +166,91 @@ class MultiRoomTests(unittest.TestCase):
         finally:
             self.call(self.a, "stop", room=room)
 
+    def test_single_check_does_not_block_stdio_and_keeps_cancelled_messages(self):
+        room = self.pair(self.a, self.b)
+        self.call(self.b, "send", text="keep", mid="1")
+        request_started = threading.Event()
+        release_request = threading.Event()
+        seat = self.client.rooms[self.a["threadId"], room]
+        request = seat.listener.request
+        output = StringIO()
+
+        def slow_unread(op, **kwargs):
+            if op == "unread":
+                request_started.set()
+                release_request.wait(4)
+            return request(op, **kwargs)
+
+        def requests():
+            yield json.dumps(dict(
+                id=1,
+                method="tools/call",
+                params=dict(name="wait", _meta=self.a, arguments=dict(room=room, seconds=0)),
+            ))
+            self.assertTrue(request_started.wait(2))
+            yield '{"id": 2, "method": "ping"}'
+            self.assertEqual(json.loads(output.getvalue())["id"], 2)
+            yield '{"method": "notifications/cancelled", "params": {"requestId": 1}}'
+            release_request.set()
+
+        with (
+            patch.object(seat.listener, "request", side_effect=slow_unread),
+            patch("bridge.sys.stdin") as stdin,
+            patch("bridge.sys.stdout", output),
+        ):
+            try:
+                stdin.buffer = requests()
+                serve_tools(self.client, tools(None, True), True)
+            finally:
+                release_request.set()
+        self.assertEqual(len(output.getvalue().splitlines()), 1)
+        self.assertEqual(self.call(self.a, "room_info")["unread_count"], 1)
+        self.assertEqual(self.call(self.a, "wait")["messages"][0]["text"], "keep")
+
+    def test_stdio_ack_follows_flush_and_retries_a_lost_reply(self):
+        room = self.pair(self.a, self.b)
+        self.call(self.b, "send", text="deliver", mid="1")
+        seat = self.client.rooms[self.a["threadId"], room]
+        request = seat.listener.request
+        ack_complete = threading.Event()
+        flushes = []
+        ack_attempts = []
+
+        class Output(StringIO):
+            def flush(self):
+                flushes.append(request("status")["unread_count"])
+                return super().flush()
+
+        def watch_ack(op, **kwargs):
+            result = request(op, **kwargs)
+            if op == "ack":
+                ack_attempts.append((list(flushes), kwargs["seq"]))
+                if len(ack_attempts) == 1:
+                    raise TimeoutError("reply lost after commit")
+                ack_complete.set()
+            return result
+
+        def requests():
+            yield json.dumps(dict(
+                id=1,
+                method="tools/call",
+                params=dict(name="wait", _meta=self.a, arguments=dict(room=room)),
+            ))
+            self.assertTrue(ack_complete.wait(5))
+
+        output = Output()
+        with (
+            patch.object(seat.listener, "request", side_effect=watch_ack),
+            patch("bridge.sys.stdin") as stdin,
+            patch("bridge.sys.stdout", output),
+        ):
+            stdin.buffer = requests()
+            serve_tools(self.client, tools(None, True), True)
+        self.assertEqual(ack_attempts, [([1], 1), ([1], 1)])
+        self.assertEqual(self.call(self.a, "room_info")["unread_count"], 0)
+        result = json.loads(output.getvalue())["result"]["content"][0]["text"]
+        self.assertEqual(json.loads(result)["messages"][0]["text"], "deliver")
+
     def test_automatic_listening_both_directions(self):
         room = self.pair(self.a, self.b)
         for src, dst in [(self.a, self.b), (self.b, self.a)]:
@@ -189,7 +275,9 @@ class MultiRoomTests(unittest.TestCase):
         with patch("wake.subprocess.run", side_effect=lambda *a, **kw: queued.set()) as run:
             waiting = self.client.dispatch("wait", {"room": room}, self.a, defer=True)
             self.call(self.b, "send", text="active wait", mid="1")
-            self.assertEqual(waiting.result(4)["messages"][0]["seq"], 1)
+            received = waiting.result(4)
+            self.assertEqual(received["messages"][0]["seq"], 1)
+            waiting.listener.delivered(received)
             run.assert_not_called()
 
             self.call(self.b, "send", text="private peer content", mid="2")
@@ -197,12 +285,13 @@ class MultiRoomTests(unittest.TestCase):
             self.call(self.b, "send", text="another message", mid="3")
             self.assertEqual(self.call(self.a, "room_info")["unread_count"], 2)
             self.assertEqual(
-                [m["seq"] for m in self.call(self.a, "wait", seconds=0)["messages"]], [2, 3]
+                [m["seq"] for m in self.call(self.a, "wait")["messages"]], [2, 3]
             )
             run.assert_called_once()
             argv = run.call_args.args[0]
             self.assertEqual(argv[1:5], ["queue", "--thread", self.a["threadId"], "--message"])
-            self.assertIn(f"wait(room={room}, seconds=0)", argv[-1])
+            self.assertIn(f"wait(room={room})", argv[-1])
+            self.assertIn("after each batch and timeout", argv[-1])
             self.assertNotIn("private peer content", argv[-1])
 
     def test_group_routes_and_rejoin(self):
@@ -264,14 +353,22 @@ class MultiRoomTests(unittest.TestCase):
         )
         fid = self.call(self.b, "upload_file", filename="data.txt")["file_id"]
         self.assertEqual(self.call(self.a, "list_files")["files"][0]["file_id"], fid)
+        (folder / "data.txt").write_bytes(b"second")
+        second = self.call(self.b, "upload_file", filename="data.txt")["file_id"]
         self.assertEqual(
-            self.call(self.b, "send", mid="one", text="file", files=[fid])["sent"], 1
+            self.call(self.b, "send", mid="one", text="file", files=[second])["sent"], fid
         )
         msg = self.call(self.a, "wait", seconds=0)["messages"][0]
-        self.assertEqual(msg["files"], [fid])
+        self.assertEqual(msg["files"], [second])
         self.assertNotIn("data", msg)
         out = self.call(self.a, "download_file", file_id=fid)
         self.assertEqual(Path(out["path"]).read_bytes(), b"relay")
+        by_seq = self.call(self.a, "download_file", seq=msg["seq"])
+        self.assertEqual(by_seq["file_id"], second)
+        self.assertEqual(Path(by_seq["path"]).read_bytes(), b"second")
+        self.assertEqual(
+            self.call(self.a, "download_file", file_id=second)["path"], by_seq["path"]
+        )
         self.assertTrue(self.call(self.a, "dissolve")["stopped"])
         from contextlib import closing
 
@@ -365,21 +462,31 @@ class MultiRoomTests(unittest.TestCase):
 
     def test_restore_after_mcp_replacement(self):
         room = self.pair(self.a, self.b)
-        old = self.client.rooms[self.a["threadId"], room]
-        self.call(self.a, "pause")
+        other_room = self.pair(self.a, self.c)
+        key = self.a["threadId"], room
+        old = self.client.rooms[key]
+        marker = old.marker.read_bytes()
+        waiting = self.client.dispatch("wait", {"room": room}, self.a, defer=True)
         replacement = Client(self.client.path)
-        self.addCleanup(
-            lambda: [s.listener.close() for s in replacement.rooms.values()]
-        )
+        self.addCleanup(replacement.close)
 
         def invoke(op, **args):
-            return replacement.dispatch(op, args, self.a)
+            return replacement.dispatch(op, {"room": room, **args}, self.a)
 
-        self.assertTrue(invoke("list_rooms")["rooms"][0]["paused"])
+        self.assertEqual(len(invoke("list_rooms")["rooms"]), 2)
+        self.assertEqual(old.marker.read_bytes(), marker)
+        self.assertTrue(old.listener.owns_binding())
+        self.assertEqual(invoke("wait", seconds=0)["error"], "LISTENER_IN_USE")
+        self.assertFalse(waiting.done())
+        self.call(self.a, "pause", room=room)
+        self.assertEqual(waiting.result(1)["error"], "PAUSED")
+        self.client.drop(key)
         self.assertFalse(old.listener.owns_binding())
+        self.assertEqual(invoke("wait")["error"], "PAUSED")
         self.assertTrue(invoke("resume")["listening"])
-        self.call(self.b, "send", text="still here", mid="1")
-        self.assertEqual(invoke("wait", seconds=0)["messages"][0]["text"], "still here")
+        self.assertTrue(self.call(self.a, "listener_status", room=other_room)["listening"])
+        self.call(self.b, "send", room=room, text="still here", mid="1")
+        self.assertEqual(invoke("wait")["messages"][0]["text"], "still here")
         self.call(self.b, "leave_room")
         self.assertEqual(replacement.dispatch("list_rooms", {}, self.b)["rooms"], [])
         self.assertEqual(invoke("room_info")["member_count"], 1)

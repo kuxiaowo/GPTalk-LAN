@@ -331,6 +331,7 @@ def execute(db, q, room, secret):
             sql("DELETE FROM files WHERE room=? AND file_id=?", fid)
             return {"deleted": fid}
         return dict(
+            file_id=file["file_id"],
             filename=file["filename"],
             sha=file["sha"],
             data=base64.b64encode(file["body"]).decode(),
