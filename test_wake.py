@@ -11,9 +11,6 @@ from uuid import uuid4
 
 from bridge import Bridge
 from wake import Listener, preferences
-from direct import insert, notify, SharedHost
-import os
-import json
 
 
 class WakeTests(unittest.TestCase):
@@ -24,66 +21,21 @@ class WakeTests(unittest.TestCase):
         self.listener.target = self.target
         self.message = {"message": {"seq": 3, "text": "PRIVATE_PEER_CONTENT"}}
 
-    def test_settings_and_direct_routes(self):
+    def test_settings(self):
         with TemporaryDirectory() as d:
             path = Path(d) / "delivery.json"
             self.assertEqual(preferences(path)["history_limit"], 40)
-            path.write_text('{"cooldown_seconds":12}')
-            self.assertEqual(preferences(path)["cooldown_seconds"], 12)
-            path.write_text('{"cooldown_seconds":false}')
+            path.write_text('{"cooldown_seconds":12,"wait_seconds":12}')
+            self.assertEqual(preferences(path)["wait_seconds"], 12)
+            path.write_text('{"wait_seconds":false}')
             with self.assertRaises(ValueError):
                 preferences(path)
-        host = Mock()
-        thread = dict(
-            id=self.target,
-            status=dict(type="active"),
-            turns=[dict(id="t", status="inProgress")],
-        )
-        host.call.return_value = {"thread": thread}
-        self.assertEqual(insert(host, self.target, "123456abcdef"), "steer")
-        self.assertEqual(host.call.call_args.kwargs["expectedTurnId"], "t")
-        thread["status"]["type"] = "idle"
-        self.assertEqual(insert(host, self.target, "123456abcdef"), "start")
-        self.assertEqual(host.call.call_args.args[0], "turn/start")
-
-    @patch.dict(os.environ, GPTALK_HOST_PORT="12345", GPTALK_HOST_TOKEN="test")
-    @patch("websockets.sync.client.connect")
-    def test_shared_transport(self, connect):
-        ws = connect.return_value
-        thread = dict(
-            id=self.target,
-            status=dict(type="active"),
-            turns=[dict(id="turn", status="inProgress")],
-        )
-        ws.recv.side_effect = [
-            json.dumps(event)
-            for event in [
-                dict(id=1, result={}),
-                dict(method="notification"),
-                dict(id=2, result=dict(thread=thread)),
-                dict(id=3, result={}),
-            ]
-        ]
-        self.assertEqual(notify("unused", self.target, "123456abcdef"), "steer")
-        self.assertEqual(connect.call_args.args, ("ws://127.0.0.1:12345",))
-        self.assertIsNone(connect.call_args.kwargs["proxy"])
-        self.assertEqual(
-            connect.call_args.kwargs["additional_headers"]["Authorization"],
-            "Bearer test",
-        )
-        self.assertEqual(json.loads(ws.send.call_args.args[0])["method"], "turn/steer")
-        ws.close.assert_called_once()
-        with self.assertRaises(ValueError):
-            with SharedHost(("12345/path", "test")):
-                self.fail("invalid port")
-
-    @patch.dict(os.environ, GPTALK_HOST_PORT="12345", GPTALK_HOST_TOKEN="")
-    def test_incomplete_host(self):
-        with self.assertRaises(ConnectionError):
-            notify("unused", self.target, "123456abcdef")
 
     def test_v2_long_poll_retries_network_timeouts(self):
-        self.listener.group = True
+        from concurrent.futures import Future
+
+        self.listener = Listener(None, self.rpc)
+        self.listener.pending = Future()
         self.rpc.side_effect = [TimeoutError() for _ in range(4)] + [{"stopped": True}]
         with patch.object(self.listener.cancel, "wait"):
             self.listener.listen()

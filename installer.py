@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 from attachments import MAX_BYTES, valid_name
+from codex_config import AppServer
 from settings import BASE
 
 ROOT = BASE.parent
@@ -104,10 +105,22 @@ def registration(exe):
     return next((r for r in rows if r["name"] == "gptalk"), None)
 
 
-def command(exe, wake):
-    return [sys.executable, "-B", str(ROOT / "bridge.py"), "--client"] + (
-        ["--wake-cli", exe] if wake else []
-    )
+def command():
+    return [sys.executable, "-B", str(ROOT / "bridge.py"), "--client"]
+
+
+def configure_wait(exe, args=None):
+    changes = {"mcp_servers.gptalk.supports_parallel_tool_calls": True}
+    if args is not None:
+        changes["mcp_servers.gptalk.args"] = args
+    with AppServer([exe, "app-server", "--listen", "stdio://"]) as host:
+        host.call(
+            "config/batchWrite",
+            edits=[
+                dict(keyPath=key, value=value, mergeStrategy="replace")
+                for key, value in changes.items()
+            ],
+        )
 
 
 def probe(cmd):
@@ -146,40 +159,31 @@ def probe(cmd):
     )
 
 
-def install(exe, wake):
+def install(exe):
     private_dir()
-    if wake:
-        require(
-            b"--sock" in cli(exe, "app-server", "proxy", "--help"),
-            "Upgrade Codex or use --wait",
-        )
     row = registration(exe)
-    cmd = command(exe, wake)
+    cmd = command()
     if row:
         previous = read(RECORD) if RECORD.exists() else None
         require(
             previous and matches(row, previous) and row["enabled"],
             "Existing gptalk entry differs or is unmanaged; not overwriting",
         )
-        if previous == cmd:
-            probe(cmd)
-            print("Already installed")
-            return
         require(
-            wake
-            and previous[:-1] == cmd[:-1]
-            and Path(previous[-1]).is_absolute()
-            and not Path(previous[-1]).exists(),
-            "Existing gptalk entry differs; only a removed Codex executable can be refreshed",
+            previous == cmd or (previous[:-2] == cmd and previous[-2] == "--wake-cli"),
+            "Existing gptalk entry uses a different environment; not overwriting",
         )
     probe(cmd)
-    cli(exe, "mcp", "add", "gptalk", "--", *cmd)
+    if not row:
+        cli(exe, "mcp", "add", "gptalk", "--", *cmd)
+        RECORD.write_text(json.dumps(cmd), encoding="utf8")
+    configure_wait(exe, args=cmd[1:] if row and previous != cmd else None)
     row = registration(exe)
     require(
         row and matches(row, cmd) and row["enabled"], "Registration verification failed"
     )
     RECORD.write_text(json.dumps(cmd), encoding="utf8")
-    print("Registered gptalk. Open a new Codex chat after configuration.")
+    print("Registered gptalk for asynchronous wait. Restart Codex to reload it.")
 
 
 def uninstall(exe):
@@ -244,7 +248,7 @@ def main():
     exe = codex(args.codex)
     if args.mode == "uninstall":
         return uninstall(exe)
-    install(exe, not args.wait)
+    install(exe)
 
 
 if __name__ == "__main__":

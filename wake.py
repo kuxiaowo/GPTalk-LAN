@@ -3,7 +3,6 @@
 from concurrent.futures import Future
 from pathlib import Path
 import json
-from direct import notify
 import re
 import subprocess
 import threading
@@ -13,16 +12,13 @@ from uuid import UUID
 
 
 DEFAULTS = dict(
-    cooldown_seconds=60,
     room_seconds=3600,
     capacity=20,
     invite_seconds=600,
-    handoff_seconds=0,
     wait_seconds=50,
-    poll_seconds=60,
+    poll_seconds=5,
     unread_limit=20,
     history_limit=40,
-    retry_seconds=60,
 )
 
 
@@ -30,9 +26,10 @@ def preferences(path):
     options = dict(DEFAULTS, yolo_rooms=[])
     if path.is_file():
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-        if not isinstance(data, dict) or data.keys() - options.keys():
+        obsolete = {"cooldown_seconds", "handoff_seconds", "retry_seconds"}
+        if not isinstance(data, dict) or data.keys() - options.keys() - obsolete:
             raise ValueError("Unknown delivery option")
-        options.update(data)
+        options.update((key, val) for key, val in data.items() if key in options)
     for key, value in options.items():
         if key == "yolo_rooms":
             if not isinstance(value, list) or not all(
@@ -49,7 +46,7 @@ def preferences(path):
             "unread_limit": 100,
             "history_limit": 500,
         }.get(key, 86400)
-        minimum = {"handoff_seconds": 0, "capacity": 2}.get(key, 1)
+        minimum = 2 if key == "capacity" else 1
         if type(value) is not int or not minimum <= value <= maximum:
             raise ValueError("Invalid delivery option: " + key)
     return options
@@ -97,10 +94,10 @@ def enqueue(executable, target, seq, room=None):
 
 
 class Listener:
-    def __init__(self, executable, request, *, allow_missing_cli=False):
-        self.exe = Path(executable)
-        if not self.exe.is_absolute() or (
-            not allow_missing_cli and not self.exe.is_file()
+    def __init__(self, executable, request):
+        self.exe = Path(executable) if executable is not None else None
+        if self.exe is not None and (
+            not self.exe.is_absolute() or not self.exe.is_file()
         ):
             raise ValueError("Supply an absolute path to the Codex executable")
         self.request = request
@@ -110,10 +107,7 @@ class Listener:
         self.gate = threading.Condition()
         self.pending = None
         self.options = dict(DEFAULTS, yolo_rooms=[])
-        self.group = False
-        self.next_notice = 0
-        self.notice_error = None
-        self.last_notice = None
+        self.group = executable is None
         self.retry_error = None
         self.owns_binding = lambda: True
         self.last_queued = 0
@@ -136,8 +130,8 @@ class Listener:
             waiting=self.pending is not None,
             last_queued=self.last_queued,
             last_delivered=self.cursor,
-            last_error=self.error or self.retry_error or self.notice_error,
-            last_notice=self.last_notice,
+            last_error=self.error or self.retry_error,
+            mode="async_wait" if self.group else "legacy_queue",
         )
 
     def pause(self):
@@ -154,10 +148,10 @@ class Listener:
             self.gate.notify_all()
 
     def allow_handoff(self):
+        if self.group:
+            return
         with self.gate:
-            self.grace_until = time.monotonic() + (
-                self.options["handoff_seconds"] if self.room else 5
-            )
+            self.grace_until = time.monotonic() + 5
             self.gate.notify_all()
 
     def finish_wait(self, result):
@@ -223,54 +217,27 @@ class Listener:
                 )
                 self.gate.notify_all()
 
-    def direct_delivery(self, result):
+    def deliver_wait(self, result):
         seq = result["message"]["seq"]
         with self.gate:
-            if self.paused.is_set() or self.cancel.is_set() or seq <= self.cursor:
+            if (
+                self.pending is None
+                or self.paused.is_set()
+                or self.cancel.is_set()
+                or not self.owns_binding()
+                or seq <= self.cursor
+            ):
                 return
-            if self.pending is not None:
-                if self.group:
-                    try:
-                        ack = self.request("ack", seq=seq)
-                        if ack.get("ack") != seq:
-                            self.finish_wait({"error": "ACK_FAILED"})
-                            return
-                    except (OSError, ValueError):
-                        self.finish_wait({"error": "ACK_FAILED"})
-                        return
-                    result["yolo"] = self.room in self.options["yolo_rooms"]
-                self.cursor = seq
-                self.finish_wait(result)
+            try:
+                ack = self.request("ack", seq=seq)
+            except (OSError, ValueError):
+                ack = {}
+            if ack.get("ack") != seq:
+                self.finish_wait({"error": "ACK_FAILED"})
                 return
-            now = time.monotonic()
-            due = max(self.next_notice, self.grace_until)
-            if now < due:
-                self.gate.wait(min(due - now, max(0, self.expires - now)))
-                return
-            self.next_notice = now + self.options["cooldown_seconds"]
-        # Neither a notification nor a failed attempt consumes the message.
-        try:
-            self.last_notice = notify(
-                self.exe,
-                self.target,
-                self.room,
-                **({"yolo": True} if self.room in self.options["yolo_rooms"] else {}),
-            )
-            self.notice_error = None
-        except (
-            OSError,
-            ValueError,
-            KeyError,
-            TypeError,
-            subprocess.SubprocessError,
-        ) as exc:
-            reason = str(exc) if isinstance(exc, FileNotFoundError) else ""
-            self.notice_error = "DIRECT_FAILED:" + (
-                "CODEX_CLI_MISSING"
-                if reason == "CODEX_CLI_MISSING"
-                else type(exc).__name__
-            )
-            self.next_notice = time.monotonic() + self.options["retry_seconds"]
+            result["yolo"] = self.room in self.options["yolo_rooms"]
+            self.cursor = seq
+            self.finish_wait(result)
 
     def _poll(self):
         failures = 0
@@ -281,11 +248,19 @@ class Listener:
             if self.paused.is_set():
                 self.cancel.wait(0.25)
                 continue
+            if self.group:
+                with self.gate:
+                    if self.pending is None:
+                        self.gate.wait(1)
+                        continue
             try:
                 after = self.cursor
-                result = self.request(
-                    "wait", after=after, seconds=self.options["poll_seconds"]
-                )
+                seconds = self.options["poll_seconds"]
+                if self.group:
+                    seconds = min(seconds, self.options["wait_seconds"])
+                else:
+                    seconds = 60
+                result = self.request("wait", after=after, seconds=seconds)
                 if (
                     self.cancel.is_set()
                     or not self.owns_binding()
@@ -304,8 +279,8 @@ class Listener:
                 if type(seq) is not int or seq <= after:
                     raise ValueError("Invalid cursor")
                 # The server may return a backlog even after a human stops a room.
-                history = self.request("status" if self.room else "history")
-                if not history.get("active"):
+                history = None if self.group else self.request("history")
+                if history is not None and not history.get("active"):
                     if history.get("active") is False:
                         self.cancel.set()
                     self.error = history.get("error")
@@ -321,12 +296,9 @@ class Listener:
                     return
                 self.cancel.wait(failures)
                 continue
-            if self.room:
-                if not self.owns_binding():
-                    self.cancel.set()
-                    return
+            if self.group:
                 failures = 0
-                self.direct_delivery(result)
+                self.deliver_wait(result)
                 continue
             if self.cancel.is_set():
                 return
