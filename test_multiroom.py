@@ -110,7 +110,7 @@ class MultiRoomTests(unittest.TestCase):
         )
         self.call(self.c, "send", room=second, text="second", mid="1")
         self.assertEqual(
-            self.call(self.a, "wait", room=second)["message"]["text"], "second"
+            self.call(self.a, "wait", room=second)["messages"][0]["text"], "second"
         )
         self.assertFalse(waiting.done())
         self.assertTrue(self.call(self.a, "pause", room=first)["paused"])
@@ -119,13 +119,14 @@ class MultiRoomTests(unittest.TestCase):
         self.assertEqual(self.call(self.a, "room_info", room=first)["unread_count"], 1)
         self.call(self.a, "resume", room=first)
         self.assertEqual(
-            self.call(self.a, "wait", room=first)["message"]["text"], "first"
+            self.call(self.a, "wait", room=first)["messages"][0]["text"], "first"
         )
 
     def test_stdio_wait_and_cancel(self):
         room = self.pair(self.a, self.b)
         catalog = tools(None, True)
         self.assertIn("wait", [item["name"] for item in catalog])
+        self.assertNotIn("unread", [item["name"] for item in catalog])
         output = StringIO()
 
         def command(i, name):
@@ -160,7 +161,7 @@ class MultiRoomTests(unittest.TestCase):
             ]
             self.assertTrue(status["waiting"])
             self.assertEqual(delivery["room"], room)
-            self.assertEqual(delivery["message"]["text"], "hello")
+            self.assertEqual(delivery["messages"][0]["text"], "hello")
         finally:
             self.call(self.a, "stop", room=room)
 
@@ -169,7 +170,7 @@ class MultiRoomTests(unittest.TestCase):
         for src, dst in [(self.a, self.b), (self.b, self.a)]:
             wait = self.client.dispatch("wait", {"room": room}, dst, defer=True)
             self.call(src, "send", room=room, mid="first", text="hello")
-            self.assertEqual(wait.result(4)["message"]["text"], "hello")
+            self.assertEqual(wait.result(4)["messages"][0]["text"], "hello")
 
     def test_idle_retains_unread_without_queuing(self):
         self.pair(self.a, self.b)
@@ -177,7 +178,7 @@ class MultiRoomTests(unittest.TestCase):
             self.call(self.b, "send", text="kept", mid="1")
             self.assertFalse(self.call(self.a, "listener_status")["waiting"])
             self.assertEqual(self.call(self.a, "room_info")["unread_count"], 1)
-            self.assertEqual(self.call(self.a, "unread")["messages"][0]["text"], "kept")
+            self.assertEqual(self.call(self.a, "wait", seconds=0)["messages"][0]["text"], "kept")
             enqueue.assert_not_called()
 
     def test_queue_only_without_wait_and_preserves_unread(self):
@@ -188,7 +189,7 @@ class MultiRoomTests(unittest.TestCase):
         with patch("wake.subprocess.run", side_effect=lambda *a, **kw: queued.set()) as run:
             waiting = self.client.dispatch("wait", {"room": room}, self.a, defer=True)
             self.call(self.b, "send", text="active wait", mid="1")
-            self.assertEqual(waiting.result(4)["message"]["seq"], 1)
+            self.assertEqual(waiting.result(4)["messages"][0]["seq"], 1)
             run.assert_not_called()
 
             self.call(self.b, "send", text="private peer content", mid="2")
@@ -196,12 +197,12 @@ class MultiRoomTests(unittest.TestCase):
             self.call(self.b, "send", text="another message", mid="3")
             self.assertEqual(self.call(self.a, "room_info")["unread_count"], 2)
             self.assertEqual(
-                [m["seq"] for m in self.call(self.a, "unread")["messages"]], [2, 3]
+                [m["seq"] for m in self.call(self.a, "wait", seconds=0)["messages"]], [2, 3]
             )
             run.assert_called_once()
             argv = run.call_args.args[0]
             self.assertEqual(argv[1:5], ["queue", "--thread", self.a["threadId"], "--message"])
-            self.assertIn(f"unread(room={room})", argv[-1])
+            self.assertIn(f"wait(room={room}, seconds=0)", argv[-1])
             self.assertNotIn("private peer content", argv[-1])
 
     def test_group_routes_and_rejoin(self):
@@ -226,11 +227,11 @@ class MultiRoomTests(unittest.TestCase):
             self.call(self.a, "send", mid="1", text="B", to=[2])["sent"], 1
         )
         self.assertEqual(self.call(self.c, "history")["items"][0]["text"], "B")
-        self.assertEqual(self.call(self.c, "unread")["messages"], [])
+        self.assertEqual(self.call(self.c, "wait", seconds=0)["messages"], [])
         self.assertEqual(
             self.call(self.b, "send", mid="2", text="all", reply=1)["sent"], 2
         )
-        self.assertEqual(self.call(self.c, "wait")["message"]["seq"], 2)
+        self.assertEqual(self.call(self.c, "wait")["messages"][0]["seq"], 2)
         self.assertEqual(
             self.call(self.c, "send", mid="3", text="both", to=[1, 2], reply=2)["sent"],
             3,
@@ -240,7 +241,7 @@ class MultiRoomTests(unittest.TestCase):
         self.client.drop((self.b["threadId"], room))
         self.assertEqual(self.call(self.b, "join", room=room)["member_id"], 2)
         self.assertEqual(
-            [m["seq"] for m in self.call(self.b, "unread")["messages"]], [1, 3]
+            [m["seq"] for m in self.call(self.b, "wait", seconds=0)["messages"]], [1, 3]
         )
         self.call(self.b, "leave_room")
         self.assertEqual(self.call(self.b, "join", room=room)["member_id"], 2)
@@ -266,7 +267,7 @@ class MultiRoomTests(unittest.TestCase):
         self.assertEqual(
             self.call(self.b, "send", mid="one", text="file", files=[fid])["sent"], 1
         )
-        msg = self.call(self.a, "unread")["messages"][0]
+        msg = self.call(self.a, "wait", seconds=0)["messages"][0]
         self.assertEqual(msg["files"], [fid])
         self.assertNotIn("data", msg)
         out = self.call(self.a, "download_file", file_id=fid)
@@ -330,18 +331,21 @@ class MultiRoomTests(unittest.TestCase):
 
     def test_read_pages_and_history_defaults(self):
         self.pair(self.a, self.b)
-        for i in range(43):
+        for i in range(120):
             self.assertEqual(
                 self.call(self.a, "send", mid=str(i), text="batch")["sent"], i + 1
             )
         hist = self.call(self.b, "history")
         self.assertEqual(
-            (hist["total"], len(hist["items"]), hist["items"][0]["seq"]), (43, 40, 4)
+            (hist["total"], len(hist["items"]), hist["items"][0]["seq"]), (120, 40, 81)
         )
         self.assertEqual(self.call(self.b, "history", sender=2)["matched"], 0)
+        batches = [self.call(self.b, "wait", seconds=s) for s in (5, 0, 0, 0)]
+        self.assertEqual([len(batch["messages"]) for batch in batches], [50, 50, 20, 0])
+        self.assertEqual([batch["has_more"] for batch in batches], [True, True, False, False])
         self.assertEqual(
-            [len(self.call(self.b, "unread")["messages"]) for i in range(4)],
-            [20, 20, 3, 0],
+            [m["seq"] for batch in batches for m in batch["messages"]],
+            list(range(1, 121)),
         )
 
     def test_wait_uses_client_timeout(self):
@@ -367,7 +371,7 @@ class MultiRoomTests(unittest.TestCase):
         self.assertFalse(old.listener.owns_binding())
         self.assertTrue(invoke("resume")["listening"])
         self.call(self.b, "send", text="still here", mid="1")
-        self.assertEqual(invoke("unread")["messages"][0]["text"], "still here")
+        self.assertEqual(invoke("wait", seconds=0)["messages"][0]["text"], "still here")
         self.call(self.b, "leave_room")
         self.assertEqual(replacement.dispatch("list_rooms", {}, self.b)["rooms"], [])
         self.assertEqual(invoke("room_info")["member_count"], 1)

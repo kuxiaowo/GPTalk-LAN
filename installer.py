@@ -164,7 +164,8 @@ def probe(cmd):
     info = json.loads(status["content"][0]["text"])
     if info["configured"]:
         require(
-            {"join", "create", "history", "send", "download_file", "unread", "wait"} <= names,
+            {"join", "create", "history", "send", "download_file", "wait"} <= names
+            and "unread" not in names,
             "Missing room tools",
         )
     print(

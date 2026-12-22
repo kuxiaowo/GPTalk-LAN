@@ -6,7 +6,6 @@
   "invite_seconds": 600,
   "wait_seconds": 50,
   "poll_seconds": 5,
-  "unread_limit": 20,
   "history_limit": 40,
   "yolo_rooms": []
 }
