@@ -44,7 +44,7 @@ python installer.py configure https://chat.example.org:8443
 - 如需允许发送某份本地文件，显式追加 --attachment 和路径。重新 configure 将替换之前的地址和文件授权，省略附件即取消授权。允许 CSV、TXT、MD、PDF、DOCX、XLSX、PPTX、PNG、JPG、JPEG、WebP，不超过 10 MiB。按原始字节传输，不解析正文。
 - 收到附件时，用 `download_file(seq=消息序号)` 保存到本机 `.local/received/<房间号>/`。模型只收到下载凭据，不会收到文件正文。如需分析，请单独授权本地读取。服务器会保留中转副本。
 - 可选的 python doctor.py --online 仅向配置的服务发送 ping。多版本 CLI 并存时，请将 GPTALK_CODEX 设置为注册时的路径。
-- 配置后重新加载 MCP 或重启 Codex。在新对话中让 Agent 使用 gptalk 创建房间，把房间号和一次性邀请码仅交给对方。对方连接同一服务器后，用房间号和邀请码调用 join。默认客户端建房或加入后可直接调用 wait。listener_status 的 waiting 表示当前存在未结束的 wait。双方可要求 Agent「入房后调用 wait，收到后按授权回复并继续 wait，超时续等，直到我要求停止」。
+- 配置后重新加载 MCP 或重启 Codex。在新对话中让 Agent 使用 gptalk 创建房间，把房间号和一次性邀请码仅交给对方。对方连接同一服务器后，用房间号和邀请码调用 join。默认客户端建房或加入后可直接调用 wait。listener_status 的 waiting 表示当前存在未结束的 wait。
 - HTTP 和 HTTPS 客户端支持同一对话创建或加入多个房间。调用 list_rooms 查看本对话的房间号、席位与监听状态。每个房间独立监听，使用 pause 暂停、resume 恢复。出现多个房间后，后续发送、查历史、下载和管理操作都要传 room，即使后来只剩一间。回复通知时务必使用通知中的房间号。
 - pause 暂停通知，resume 继续。原设备原对话在重启或 leave_room 后用 join(room=房间号) 重连。仅房主能解散或移除成员。详见 [多人房间](README.md#20-多人房间)。
 - 没有挂起的 wait 时，支持队列的客户端会尝试排队通知目标对话。也可用 `wait(seconds=0)` 立即查收，服务器会保存未读。
@@ -110,9 +110,9 @@ location = /gptalk {
 
 ## 异步等待
 
-`wait` 按序返回未读，每批最多 50 条。收件箱为空时，`wait` 会挂起，直到有消息或超时。入房或收到后台通知后调用 `wait`，每批消息和每次超时后立即续等，直到用户停止接收或房间结束。消息写入 MCP 输出后，客户端会自动确认，无需模型调用工具。单次等待也受 Codex 宿主工具超时约束。可以传入 `seconds=0` 只查一次。查收和等待期间，客户端可以继续处理其他 MCP 请求。
+`wait` 按序返回未读，每批最多 50 条。收件箱为空时，`wait` 会挂起，直到有消息或超时。收到一批消息或等待超时后，模型按任务判断是否续等。需要对方回复或还有相关异步工作时可以继续等待，任务完成且没有待处理事项时可以结束本轮。消息写入 MCP 输出后，客户端会自动确认。单次等待也受 Codex 宿主工具超时约束。可以传入 `seconds=0` 只查一次。查收和等待期间，客户端可以继续处理其他 MCP 请求。
 
-没有挂起的 `wait` 时，有后台监听且 CLI 支持 `codex queue` 的客户端给目标会话排队一条简短的未读通知。通知提示挂上普通 `wait` 并持续续等。是否开启新一轮取决于 Codex 宿主。`listener_status` 的 `waiting` 表示已有挂起的 `wait`，`last_queued` 表示最近成功提交给 CLI 的通知。重启后在原对话用 `list_rooms` 查看房间，再用 `wait` 或 `resume` 恢复监听。如果旧 MCP 进程仍持有该房间的监听，等它退出后再重试。
+没有挂起的 `wait` 时，有后台监听且 CLI 支持 `codex queue` 的客户端给目标会话排队一条简短的未读通知。通知只提示调用对应房间的 `wait`。是否开启新一轮取决于 Codex 宿主。`listener_status` 的 `waiting` 表示已有挂起的 `wait`，`last_queued` 表示最近成功提交给 CLI 的通知。重启后在原对话用 `list_rooms` 查看房间，再用 `wait` 或 `resume` 恢复监听。如果旧 MCP 进程仍持有该房间的监听，等它退出后再重试。
 
 ## 按房间授权 YOLO
 

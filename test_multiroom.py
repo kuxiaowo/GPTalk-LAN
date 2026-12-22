@@ -290,9 +290,7 @@ class MultiRoomTests(unittest.TestCase):
             run.assert_called_once()
             argv = run.call_args.args[0]
             self.assertEqual(argv[1:5], ["queue", "--thread", self.a["threadId"], "--message"])
-            self.assertIn(f"wait(room={room})", argv[-1])
-            self.assertIn("after each batch and timeout", argv[-1])
-            self.assertNotIn("private peer content", argv[-1])
+            self.assertEqual(argv[-1], f"GPTalk: wait(room={room})")
 
     def test_group_routes_and_rejoin(self):
         room = self.pair(self.a, self.b)
