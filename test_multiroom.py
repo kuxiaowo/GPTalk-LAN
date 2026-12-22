@@ -76,6 +76,12 @@ class MultiRoomTests(unittest.TestCase):
                 [m["text"] for m in self.call(peer, "history")["items"]], [rid]
             )
         old = self.client.rooms[self.a["threadId"], first].config
+        self.assertEqual(
+            self.call(self.a, "leave_room", room=first)["error"], "TRANSFER_FIRST"
+        )
+        self.assertEqual(
+            self.call(self.a, "transfer_owner", room=first, member_id=2)["owner"], 2
+        )
         self.assertEqual(self.call(self.a, "leave_room", room=first)["left"], first)
         self.assertEqual(rpc(old, "history")["error"], "NOT_MEMBER")
         self.assertTrue(self.call(self.b, "list_rooms")["rooms"][0]["peer_left"])
@@ -260,3 +266,143 @@ class MultiRoomTests(unittest.TestCase):
         notify.assert_called_once()
         self.assertEqual(self.call(self.a, "unread")["messages"][0]["text"], "kept")
         queue.assert_not_called()
+
+    def test_group_routes_and_rejoin(self):
+        room = self.pair(self.a, self.b)
+        code = self.call(self.a, "invite")["invite"]
+        self.assertEqual(
+            self.call(self.c, "join", room=room, invite=code, nickname="C")[
+                "member_id"
+            ],
+            3,
+        )
+        self.assertEqual(
+            self.call({"threadId": str(uuid4())}, "join", room=room, invite=code)[
+                "error"
+            ],
+            "BAD_INVITE",
+        )
+        self.assertEqual(len(self.call(self.b, "members")["members"]), 3)
+        for op in ("invite", "kick", "stop", "dissolve", "transfer_owner"):
+            self.assertEqual(self.call(self.c, op)["error"], "OWNER_ONLY")
+        self.assertEqual(
+            self.call(self.a, "send", mid="1", text="B", to=[2])["sent"], 1
+        )
+        self.assertEqual(self.call(self.c, "history")["items"][0]["text"], "B")
+        self.assertEqual(self.call(self.c, "unread")["messages"], [])
+        self.assertEqual(
+            self.call(self.b, "send", mid="2", text="all", reply=1)["sent"], 2
+        )
+        self.assertEqual(self.call(self.c, "wait")["message"]["seq"], 2)
+        self.assertEqual(
+            self.call(self.c, "send", mid="3", text="both", to=[1, 2], reply=2)["sent"],
+            3,
+        )
+        self.assertEqual(self.call(self.a, "room_info")["unread_count"], 2)
+        self.assertEqual(self.call(self.b, "room_info")["unread_count"], 2)
+        self.client.drop((self.b["threadId"], room))
+        self.assertEqual(self.call(self.b, "join", room=room)["member_id"], 2)
+        self.assertEqual(
+            [m["seq"] for m in self.call(self.b, "unread")["messages"]], [1, 3]
+        )
+        self.call(self.b, "leave_room")
+        self.assertEqual(self.call(self.b, "join", room=room)["member_id"], 2)
+        self.assertEqual(self.call(self.b, "room_info")["unread_count"], 0)
+        self.assertEqual(self.call(self.a, "kick", member_id=2)["kicked"], 2)
+        self.assertEqual(self.call(self.b, "history")["error"], "NOT_MEMBER")
+        self.assertEqual(self.call(self.b, "join", room=room)["error"], "NOT_MEMBER")
+
+    def test_pool_and_cleanup(self):
+        import sqlite3
+
+        room = self.pair(self.a, self.b)
+        root = self.client.path.parent
+        folder = root / "outbox"
+        folder.mkdir()
+        (folder / "data.txt").write_bytes(b"relay")
+        self.assertEqual(
+            self.call(self.b, "upload_file", filename="../data.txt")["error"],
+            "INVALID_FILE",
+        )
+        fid = self.call(self.b, "upload_file", filename="data.txt")["file_id"]
+        self.assertEqual(self.call(self.a, "list_files")["files"][0]["file_id"], fid)
+        self.assertEqual(
+            self.call(self.b, "send", mid="one", text="file", files=[fid])["sent"], 1
+        )
+        msg = self.call(self.a, "unread")["messages"][0]
+        self.assertEqual(msg["files"], [fid])
+        self.assertNotIn("data", msg)
+        out = self.call(self.a, "download_file", file_id=fid)
+        self.assertEqual(Path(out["path"]).read_bytes(), b"relay")
+        self.assertTrue(self.call(self.a, "dissolve")["stopped"])
+        from contextlib import closing
+
+        with closing(sqlite3.connect(root / "db" / "groups.db")) as db:
+            for table in ("files", "messages", "inbox", "members", "rooms", "tickets"):
+                self.assertEqual(
+                    db.execute("SELECT count(*) FROM " + table).fetchone()[0], 0
+                )
+
+    def test_expired_ticket_and_cleanup(self):
+        import group, sqlite3
+        from contextlib import closing
+
+        created = self.call(self.a, "create")
+        room = created["created"]
+        path = self.client.path.parent / "db" / "groups.db"
+        with closing(sqlite3.connect(path, isolation_level=None)) as db:
+            db.execute("UPDATE tickets SET expires=0")
+            self.assertEqual(
+                self.call(self.b, "join", room=room, invite=created["invite"])["error"],
+                "BAD_INVITE",
+            )
+            db.execute("UPDATE rooms SET deadline=0")
+            group.sweep(path)
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM members").fetchone()[0], 0
+            )
+
+    def test_yolo_local_only(self):
+        room = self.pair(self.a, self.b)
+        self.assertFalse(self.call(self.a, "room_info", yolo=True)["yolo"])
+        self.client.drop((self.a["threadId"], room))
+        self.client.options["yolo_rooms"] = [room]
+        self.assertTrue(self.call(self.a, "join", room=room)["yolo"])
+        self.assertFalse(self.call(self.b, "room_info")["yolo"])
+
+    def test_capacity_timing_and_bulk_invites(self):
+        self.client.options.update(capacity=2, room_seconds=100, invite_seconds=15)
+        created = self.call(self.a, "create")
+        self.assertLessEqual(created["expires_in"], 100)
+        room = created["created"]
+        tokens = self.call(self.a, "invite", count=2)["invitations"]
+        self.assertNotEqual(tokens[0]["invite"], tokens[1]["invite"])
+        self.assertLessEqual(tokens[0]["invite_expires"], time.time() + 15)
+        self.assertEqual(
+            self.call(self.b, "join", room=room, invite=tokens[0]["invite"])[
+                "member_id"
+            ],
+            2,
+        )
+        self.assertEqual(
+            self.call(self.c, "join", room=room, invite=tokens[1]["invite"])["error"],
+            "ROOM_FULL",
+        )
+        self.assertEqual(self.call(self.b, "extend")["error"], "OWNER_ONLY")
+        self.assertGreater(self.call(self.a, "extend", seconds=60)["expires_in"], 150)
+
+    def test_read_pages_and_history_defaults(self):
+        self.pair(self.a, self.b)
+        for i in range(43):
+            self.assertEqual(
+                self.call(self.a, "send", mid=str(i), text="batch")["sent"], i + 1
+            )
+        hist = self.call(self.b, "history")
+        self.assertEqual(
+            (hist["total"], len(hist["items"]), hist["items"][0]["seq"]), (43, 40, 4)
+        )
+        self.assertEqual(self.call(self.b, "history", sender=2)["matched"], 0)
+        self.assertEqual(
+            [len(self.call(self.b, "unread")["messages"]) for i in range(4)],
+            [20, 20, 3, 0],
+        )

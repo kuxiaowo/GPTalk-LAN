@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import sqlite3
 import ssl
+import group
+import time
 
 from server import run
 
@@ -38,6 +40,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             if q.get("op") == "ping":
                 result = {"gptalk": 1}
+            elif isinstance(q.get("op"), str) and q["op"].startswith("v2_"):
+                q["op"] = q["op"][3:]
+                result = group.run(self.server.groups, q)
             else:
                 result = run(q, web_dir=self.server.data)
         except (ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
@@ -63,6 +68,9 @@ class Provider(ThreadingHTTPServer):
     def __init__(self, address, cert, key, data):
         self.data = data
         data.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.groups = data / "groups.db"
+        group.initialize(self.groups)
+        self.cleanup_at = time.monotonic() + 5
         self.context = None
         if cert is None and key is None:
             if address[0] != "127.0.0.1":
@@ -73,6 +81,14 @@ class Provider(ThreadingHTTPServer):
             self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             self.context.load_cert_chain(cert, key)
         super().__init__(address, Handler)
+
+    def service_actions(self):
+        if time.monotonic() >= self.cleanup_at:
+            self.cleanup_at = time.monotonic() + 5
+            try:
+                group.sweep(self.groups)
+            except sqlite3.OperationalError:
+                pass
 
     def get_request(self):
         sock, peer = super().get_request()
