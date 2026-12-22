@@ -3,6 +3,7 @@
 from concurrent.futures import Future
 import threading
 import argparse
+import os
 import base64
 import json
 from pathlib import Path
@@ -471,6 +472,11 @@ def serve_tools(bridge, catalog, client=False, wake_cli=None):
                 if client and p["name"] == "client_status":
                     result = {
                         "configured": bridge is not None,
+                        "shared_host": bool(
+                            wake_cli
+                            and os.getenv("GPTALK_HOST_PORT")
+                            and os.getenv("GPTALK_HOST_TOKEN")
+                        ),
                         "mode": "wake" if wake_cli else "wait",
                     }
                 elif not bridge:

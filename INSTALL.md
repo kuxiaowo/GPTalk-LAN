@@ -106,3 +106,20 @@ location = /gptalk {
 | history_limit | 40 | 默认历史条数，最多 500 |
 
 使用整数。除 handoff_seconds 可取零外，最小值为 1，未单列上限的时间最多 86400 秒。安装检查只验证 CLI 支持命令。可运行 codex app-server daemon version 检查默认控制连接。若连接失败，客户端仍可主动调用 wait 或 unread，不会用队列代替插入。
+
+
+## 共享终端会话（可选）
+
+希望在模型工作时直接插入通知，且原生桌面控制接口不可用时，可用本仓库的启动器打开一个新的 Codex 终端会话。它无法接管已在桌面打开的对话。需要已注册并配置地址的默认 GPTalk 客户端，纯等待模式不使用此功能。
+
+在仓库目录执行以下命令。新建环境已含 websockets，已有环境只需补装一次。
+
+```powershell
+conda activate gptalk-lan
+python -m pip install "websockets>=15,<17"
+python -B shared_host.py
+```
+
+启动器优先使用原 MCP 注册记录中的 Codex，可用 --codex 指定支持 app-server WebSocket 认证和 --remote 的 CLI 绝对路径。在新终端中让模型调用 gptalk.client_status，确认 shared_host 和 configured 均为 true，再建房或加入。shared_host 仅表示连接参数已传给 MCP，实际投递结果请看 listener_status 的 last_notice 和 last_error。
+
+每次启动仅监听 127.0.0.1 的临时端口，以随机令牌认证。令牌经本机进程环境传递，勿打印或转发环境变量，仅在可信本机运行。退出终端后启动器关闭共享宿主。不会修改桌面端配置或使用队列。模型正在执行工具时，插入不保证打断操作或改变已生成的回答。

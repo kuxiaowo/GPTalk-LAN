@@ -1,6 +1,8 @@
 """Short-lived connection to the host that owns the loaded thread."""
 
 import json
+import os
+import time
 import subprocess
 import threading
 
@@ -23,6 +25,9 @@ class AppServer:
         self.timer = threading.Timer(self.timeout, self.proc.kill)
         self.timer.daemon = True
         self.timer.start()
+        return self.initialize()
+
+    def initialize(self):
         try:
             self.call(
                 "initialize",
@@ -58,6 +63,46 @@ class AppServer:
         raise ConnectionError("APP_SERVER_UNAVAILABLE")
 
 
+class SharedHost(AppServer):
+    """Connect only to an explicitly supplied, authenticated loopback host."""
+
+    def __enter__(self):
+        from websockets.sync.client import connect
+
+        port, token = self.command
+        if not token or not 1 <= int(port) <= 65535:
+            raise ValueError("BAD_SHARED_HOST")
+        self.deadline = time.monotonic() + self.timeout
+        self.ws = connect(
+            f"ws://127.0.0.1:{int(port)}",
+            proxy=None,
+            additional_headers={"Authorization": "Bearer " + token},
+            open_timeout=self.timeout,
+            close_timeout=1,
+            max_size=32 * 1024 * 1024,
+        )
+        return self.initialize()
+
+    def __exit__(self, *args):
+        self.ws.close()
+
+    def send(self, data):
+        self.ws.send(json.dumps(data))
+
+    def call(self, method, **params):
+        self.serial += 1
+        self.send(dict(id=self.serial, method=method, params=params))
+        while True:
+            event = json.loads(
+                self.ws.recv(timeout=max(0, self.deadline - time.monotonic()))
+            )
+            if "method" in event or event.get("id") != self.serial:
+                continue
+            if "error" in event:
+                raise OSError("APP_SERVER_RPC_FAILED")
+            return event["result"]
+
+
 def insert(host, target, room):
     thread = host.call("thread/read", threadId=target, includeTurns=True)["thread"]
     if thread["id"] != target:
@@ -83,5 +128,19 @@ def insert(host, target, room):
 
 
 def notify(executable, target, room):
+    port = os.getenv("GPTALK_HOST_PORT")
+    token = os.getenv("GPTALK_HOST_TOKEN")
+    if port or token:
+        if not port or not token:
+            raise ConnectionError("INCOMPLETE_SHARED_HOST")
+        try:
+            from websockets.exceptions import WebSocketException
+        except ImportError as exc:
+            raise ConnectionError("WEBSOCKETS_REQUIRED") from exc
+        try:
+            with SharedHost((port, token)) as host:
+                return insert(host, target, room)
+        except WebSocketException as exc:
+            raise ConnectionError("SHARED_HOST_UNAVAILABLE") from exc
     with AppServer([str(executable), "app-server", "proxy"]) as host:
         return insert(host, target, room)

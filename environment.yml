@@ -1,3 +1,6 @@
 name: gptalk-lan
 dependencies:
   - python=3.13
+  - pip
+  - pip:
+      - websockets>=15,<17
