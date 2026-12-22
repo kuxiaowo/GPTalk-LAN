@@ -97,8 +97,7 @@ class WakeTests(unittest.TestCase):
         run.assert_called_once()
         argv = run.call_args.args[0]
         self.assertEqual(argv[1:5], ["queue", "--thread", self.target, "--message"])
-        self.assertNotIn("PRIVATE_PEER_CONTENT", argv[-1])
-        self.assertIn("#3", argv[-1])
+        self.assertEqual(argv[-1], "GPTalk #3: history")
         self.rpc.assert_called_with("wait", after=3, seconds=60)
 
     @patch("wake.enqueue")
