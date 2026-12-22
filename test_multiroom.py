@@ -37,7 +37,8 @@ class MultiRoomTests(unittest.TestCase):
 
     def close_rooms(self):
         for seat in list(self.client.rooms.values()):
-            seat.listener.close()
+            if seat.listener:
+                seat.listener.close()
             rpc(seat.config, "stop")
 
     def call(self, who, op, **args):
@@ -406,3 +407,11 @@ class MultiRoomTests(unittest.TestCase):
             [len(self.call(self.b, "unread")["messages"]) for i in range(4)],
             [20, 20, 3, 0],
         )
+
+    def test_wait_only_uses_client_timeout(self):
+        self.client.wake_cli = None
+        self.client.options["wait_seconds"] = 3
+        self.call(self.a, "create")
+        with patch("bridge.rpc", return_value={"timeout": True}) as request:
+            self.assertTrue(self.call(self.a, "wait")["timeout"])
+            self.assertEqual(request.call_args.kwargs["seconds"], 3)
