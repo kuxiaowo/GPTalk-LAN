@@ -12,13 +12,14 @@ from uuid import UUID
 
 
 WAIT_BATCH_SIZE = 50
+MAX_WAIT_SECONDS = 300
 DEFAULTS = dict(
     cooldown_seconds=60,
     handoff_seconds=5,
     room_seconds=3600,
     capacity=20,
     invite_seconds=600,
-    wait_seconds=50,
+    wait_seconds=MAX_WAIT_SECONDS,
     poll_seconds=5,
     history_limit=40,
 )
@@ -43,7 +44,7 @@ def preferences(path):
             "room_seconds": 3600,
             "invite_seconds": 3600,
             "capacity": 20,
-            "wait_seconds": 90,
+            "wait_seconds": MAX_WAIT_SECONDS,
             "poll_seconds": 90,
             "history_limit": 500,
         }.get(key, 86400)
@@ -119,6 +120,8 @@ class Listener:
         self.pending = None
         self.options = dict(DEFAULTS, yolo_rooms=[])
         self.group = group or executable is None
+        if not self.group:
+            self.options["wait_seconds"] = 50
         self.retry_error = None
         self.owns_binding = lambda: True
         self.last_queued = 0

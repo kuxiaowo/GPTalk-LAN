@@ -354,6 +354,14 @@ class MultiRoomTests(unittest.TestCase):
         pending = self.client.dispatch("wait", {}, self.a, defer=True)
         self.assertTrue(pending.result(2)["timeout"])
         self.assertFalse(self.call(self.a, "listener_status")["waiting"])
+        self.assertEqual(self.call(self.a, "wait", seconds=301)["error"], "INVALID_SECONDS")
+        pending = self.client.dispatch("wait", {"seconds": 300}, self.a, defer=True)
+        self.assertTrue(self.call(self.a, "listener_status")["waiting"])
+        pending.listener.cancel_wait(pending)
+        self.assertTrue(pending.cancelled())
+        immediate = self.call(self.a, "wait", seconds=0)
+        self.assertEqual(immediate["messages"], [])
+        self.assertNotIn("timeout", immediate)
 
     def test_restore_after_mcp_replacement(self):
         room = self.pair(self.a, self.b)

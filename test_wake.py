@@ -25,6 +25,7 @@ class WakeTests(unittest.TestCase):
         with TemporaryDirectory() as d:
             path = Path(d) / "delivery.json"
             self.assertEqual(preferences(path)["history_limit"], 40)
+            self.assertEqual(preferences(path)["wait_seconds"], 300)
             path.write_text('{"cooldown_seconds":12,"wait_seconds":12}')
             self.assertEqual(preferences(path)["wait_seconds"], 12)
             path.write_text('{"wait_seconds":false}')
