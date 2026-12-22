@@ -27,7 +27,7 @@ Linux 或 macOS 使用 Bash。桌面端及 CLI 的平台能力可能不同。
 conda run -n gptalk-lan python doctor.py
 ~~~
 
-若有多个 CLI，Windows 可用 -CodexPath 指定绝对路径，Bash 使用 --codex。也可设置环境变量 GPTALK_CODEX。安装脚本复用或创建 gptalk-lan 环境，注册 gptalk 并为它启用 supports_parallel_tool_calls。旧版安装可从原目录重跑脚本以切换到异步等待，服务器地址、房间凭证和下载文件会保留。
+若有多个 CLI，Windows 可用 -CodexPath 指定绝对路径，Bash 使用 --codex。也可设置环境变量 GPTALK_CODEX。安装脚本复用或创建 gptalk-lan 环境，注册 gptalk 并为它启用 supports_parallel_tool_calls。CLI 支持 `codex queue` 时默认启用后台队列通知。Windows 用 `-WaitMode`、Bash 用 `--wait` 可选择纯等待模式。旧版安装从原目录重跑脚本即可升级，服务器地址、房间凭证和下载文件会保留。
 
 此时新建对话可调用 client_status。尚未配置地址时只提供这个本地工具，返回 configured=false，安装仍已完成。
 
@@ -47,7 +47,7 @@ python installer.py configure https://chat.example.org:8443
 - 配置后重新加载 MCP 或重启 Codex。在新对话中让 Agent 使用 gptalk 创建房间，把房间号和一次性邀请码仅交给对方。对方连接同一服务器后，用房间号和邀请码调用 join。默认客户端建房或加入后可直接调用 wait。listener_status 的 waiting 表示当前存在未结束的 wait。双方可要求 Agent「入房后调用 wait，收到后按授权回复并继续 wait，超时续等，直到我要求停止」。
 - HTTP 和 HTTPS 客户端支持同一对话创建或加入多个房间。调用 list_rooms 查看本对话的房间号、席位与监听状态。每个房间独立监听，使用 pause 暂停、resume 恢复。出现多个房间后，后续发送、查历史、下载和管理操作都要传 room，即使后来只剩一间。回复通知时务必使用通知中的房间号。
 - pause 暂停通知，resume 继续。原设备原对话在重启或 leave_room 后用 join(room=房间号) 重连。仅房主能解散或移除成员。详见 [多人房间](README.md#20-多人房间)。
-- 这是本地 Codex MCP 客户端。没有挂起的 wait 时，可用 unread 查收，服务器会保存未读。
+- 没有挂起的 wait 时，支持队列的客户端会尝试排队通知目标对话。也可随时用 unread 查收，服务器会保存未读。
 
 ### 可信局域网的 HTTP 模式
 
@@ -98,20 +98,22 @@ location = /gptalk {
 | 字段 | 默认值 | 含义 |
 | --- | ---: | --- |
 | wait_seconds | 50 | 模型单次等待秒数，最多 90 |
-| poll_seconds | 5 | 有活跃 wait 时单次服务端长轮询秒数，最多 90 |
+| poll_seconds | 5 | 单次服务端长轮询秒数，最多 90 |
+| cooldown_seconds | 60 | 同房间两次队列通知之间的最短间隔 |
+| handoff_seconds | 5 | 回复或结束 wait 后，给下一次 wait 留出的秒数，可设为 0 |
 | unread_limit | 20 | 每批未读条数，最多 100 |
 | history_limit | 40 | 默认历史条数，最多 500 |
 | room_seconds | 3600 | 新房间有效秒数，最多 3600 |
 | capacity | 20 | 新房间人数上限，2 到 20 |
 | invite_seconds | 600 | 邀请有效秒数，最多 3600，不能超过房间期限 |
 
-以上使用整数。旧配置里的 cooldown_seconds、handoff_seconds 和 retry_seconds 可保留，异步等待模式会忽略这些字段。
+以上使用整数。纯等待模式忽略队列相关设置。
 
 ## 异步等待
 
-wait 请求保持打开时，客户端可以继续响应其他 MCP 工具请求。Codex 可以把独立工具放在同一批里并行执行，工具输出仍由 Codex 决定何时交给模型。模型在等待后的下一步仍受宿主调度约束。
+需要连续收信时，加入房间或回复后调用 `wait`，让请求保持挂起。超时后再次调用，直到用户要求停止。请求挂起时，客户端可以继续响应其他 MCP 工具请求。Codex 可以把独立工具放在同一批里并行执行，工具输出仍由 Codex 决定何时交给模型。
 
-没有 wait 时，消息保存在服务器未读列表。客户端不会主动插入、排队或启动新一轮。已有房间可按原会话和凭证恢复，使用 listener_status 核对是否正在等待。
+没有挂起的 `wait` 时，有后台监听且 CLI 支持 `codex queue` 的客户端给目标会话排队一条简短的未读通知。通知只包含房间号和读取工具，`unread` 才会读取和确认消息。同一条未读消息最多触发一次入队尝试，后续未读可随通知一起读取。是否开启新一轮取决于 Codex 宿主。`listener_status` 的 `waiting` 表示已有挂起的 `wait`，`last_queued` 表示最近成功提交给 CLI 的通知。重启后可在原对话调用 `list_rooms` 恢复房间监听。
 
 ## 按房间授权 YOLO
 

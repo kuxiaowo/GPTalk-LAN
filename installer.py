@@ -105,8 +105,27 @@ def registration(exe):
     return next((r for r in rows if r["name"] == "gptalk"), None)
 
 
-def command():
-    return [sys.executable, "-B", str(ROOT / "bridge.py"), "--client"]
+def command(wake_cli=None):
+    cmd = [sys.executable, "-B", str(ROOT / "bridge.py"), "--client"]
+    return cmd + ["--wake-cli", wake_cli] if wake_cli else cmd
+
+
+def is_client_command(cmd):
+    base = command()
+    return cmd == base or (
+        isinstance(cmd, list)
+        and len(cmd) == len(base) + 2
+        and cmd[:-2] == base
+        and cmd[-2] == "--wake-cli"
+    )
+
+
+def supports_queue(exe):
+    try:
+        help_text = cli(exe, "queue", "--help")
+    except (RuntimeError, subprocess.TimeoutExpired):
+        return False
+    return b"--thread" in help_text and b"--message" in help_text
 
 
 def configure_wait(exe, args=None):
@@ -145,7 +164,7 @@ def probe(cmd):
     info = json.loads(status["content"][0]["text"])
     if info["configured"]:
         require(
-            {"join", "create", "history", "send", "download_file"} <= names,
+            {"join", "create", "history", "send", "download_file", "unread", "wait"} <= names,
             "Missing room tools",
         )
     print(
@@ -159,10 +178,9 @@ def probe(cmd):
     )
 
 
-def install(exe):
+def install(exe, wait_only=False):
     private_dir()
     row = registration(exe)
-    cmd = command()
     if row:
         previous = read(RECORD) if RECORD.exists() else None
         require(
@@ -170,9 +188,10 @@ def install(exe):
             "Existing gptalk entry differs or is unmanaged; not overwriting",
         )
         require(
-            previous == cmd or (previous[:-2] == cmd and previous[-2] == "--wake-cli"),
+            is_client_command(previous),
             "Existing gptalk entry uses a different environment; not overwriting",
         )
+    cmd = command(exe if not wait_only and supports_queue(exe) else None)
     probe(cmd)
     if not row:
         cli(exe, "mcp", "add", "gptalk", "--", *cmd)
@@ -183,7 +202,7 @@ def install(exe):
         row and matches(row, cmd) and row["enabled"], "Registration verification failed"
     )
     RECORD.write_text(json.dumps(cmd), encoding="utf8")
-    print("Registered gptalk for asynchronous wait. Restart Codex to reload it.")
+    print("Registered gptalk. Restart Codex to reload it.")
 
 
 def uninstall(exe):
@@ -248,7 +267,7 @@ def main():
     exe = codex(args.codex)
     if args.mode == "uninstall":
         return uninstall(exe)
-    install(exe)
+    install(exe, wait_only=args.wait)
 
 
 if __name__ == "__main__":

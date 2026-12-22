@@ -180,6 +180,30 @@ class MultiRoomTests(unittest.TestCase):
             self.assertEqual(self.call(self.a, "unread")["messages"][0]["text"], "kept")
             enqueue.assert_not_called()
 
+    def test_queue_only_without_wait_and_preserves_unread(self):
+        self.client.queue_cli = Path(sys.executable)
+        self.client.options.update(handoff_seconds=0, poll_seconds=1)
+        room = self.pair(self.a, self.b)
+        queued = threading.Event()
+        with patch("wake.subprocess.run", side_effect=lambda *a, **kw: queued.set()) as run:
+            waiting = self.client.dispatch("wait", {"room": room}, self.a, defer=True)
+            self.call(self.b, "send", text="active wait", mid="1")
+            self.assertEqual(waiting.result(4)["message"]["seq"], 1)
+            run.assert_not_called()
+
+            self.call(self.b, "send", text="private peer content", mid="2")
+            self.assertTrue(queued.wait(4))
+            self.call(self.b, "send", text="another message", mid="3")
+            self.assertEqual(self.call(self.a, "room_info")["unread_count"], 2)
+            self.assertEqual(
+                [m["seq"] for m in self.call(self.a, "unread")["messages"]], [2, 3]
+            )
+            run.assert_called_once()
+            argv = run.call_args.args[0]
+            self.assertEqual(argv[1:5], ["queue", "--thread", self.a["threadId"], "--message"])
+            self.assertIn(f"unread(room={room})", argv[-1])
+            self.assertNotIn("private peer content", argv[-1])
+
     def test_group_routes_and_rejoin(self):
         room = self.pair(self.a, self.b)
         code = self.call(self.a, "invite")["invite"]
