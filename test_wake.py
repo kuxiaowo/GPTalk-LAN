@@ -11,7 +11,9 @@ from uuid import uuid4
 
 from bridge import Bridge
 from wake import Listener, preferences
-from direct import insert
+from direct import insert, notify, SharedHost
+import os
+import json
 
 
 class WakeTests(unittest.TestCase):
@@ -43,6 +45,42 @@ class WakeTests(unittest.TestCase):
         thread["status"]["type"] = "idle"
         self.assertEqual(insert(host, self.target, "123456abcdef"), "start")
         self.assertEqual(host.call.call_args.args[0], "turn/start")
+
+    @patch.dict(os.environ, GPTALK_HOST_PORT="12345", GPTALK_HOST_TOKEN="test")
+    @patch("websockets.sync.client.connect")
+    def test_shared_transport(self, connect):
+        ws = connect.return_value
+        thread = dict(
+            id=self.target,
+            status=dict(type="active"),
+            turns=[dict(id="turn", status="inProgress")],
+        )
+        ws.recv.side_effect = [
+            json.dumps(event)
+            for event in [
+                dict(id=1, result={}),
+                dict(method="notification"),
+                dict(id=2, result=dict(thread=thread)),
+                dict(id=3, result={}),
+            ]
+        ]
+        self.assertEqual(notify("unused", self.target, "123456abcdef"), "steer")
+        self.assertEqual(connect.call_args.args, ("ws://127.0.0.1:12345",))
+        self.assertIsNone(connect.call_args.kwargs["proxy"])
+        self.assertEqual(
+            connect.call_args.kwargs["additional_headers"]["Authorization"],
+            "Bearer test",
+        )
+        self.assertEqual(json.loads(ws.send.call_args.args[0])["method"], "turn/steer")
+        ws.close.assert_called_once()
+        with self.assertRaises(ValueError):
+            with SharedHost(("12345/path", "test")):
+                self.fail("invalid port")
+
+    @patch.dict(os.environ, GPTALK_HOST_PORT="12345", GPTALK_HOST_TOKEN="")
+    def test_incomplete_host(self):
+        with self.assertRaises(ConnectionError):
+            notify("unused", self.target, "123456abcdef")
 
     def test_binding_requires_verified_join(self):
         with TemporaryDirectory() as d, patch("bridge.rpc") as rpc:

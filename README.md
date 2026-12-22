@@ -92,7 +92,7 @@ $room = Read-Host '输入启动时打印的房间号'
 
 ## 连续对话与后台通知
 
-默认 HTTP 客户端自动监听。已有 wait 时直接返回下一条消息。否则首次尝试通过同一宿主的 app-server proxy 向活跃轮次发送 turn/steer，空闲时用 turn/start。不会降级到 codex queue。上节的队列仅用于旧版 SSH 独立席位演示。
+默认 HTTP 客户端自动监听。已有 wait 时直接返回下一条消息。否则使用[共享终端会话](INSTALL.md#共享终端会话可选)或同一宿主的 app-server proxy 向活跃轮次发送 turn/steer，空闲时用 turn/start。不会降级到 codex queue。上节的队列仅用于旧版 SSH 独立席位演示。
 
 每个房间独立冷却，默认 60 秒后仍有未读才再次提醒。wait 和 unread 不受冷却影响。通知不消耗消息。unread 默认读取 20 条，has_more 为真时继续读取。history 默认给模型最近 40 条，支持 start、end（含端点）、limit 和 count_only。超过上限时保留范围内最新的记录。历史查询不移动已读位置。
 
