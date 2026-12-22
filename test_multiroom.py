@@ -29,7 +29,7 @@ class MultiRoomTests(unittest.TestCase):
             json.dumps({"url": f"http://127.0.0.1:{server.server_port}"})
         )
         self.client = Client(profile, sys.executable)
-        queue = patch("wake.enqueue")
+        queue = patch("wake.notify")
         queue.start()
         self.addCleanup(queue.stop)
         self.addCleanup(self.close_rooms)
@@ -96,7 +96,7 @@ class MultiRoomTests(unittest.TestCase):
         self.assertEqual(self.call(self.a, "list_rooms")["rooms"], [])
         self.assertIn("created", self.call(self.a, "create"))
 
-    @patch("wake.enqueue")
+    @patch("wake.notify")
     def test_pause_and_resume(self, run):
         first = self.pair(self.a, self.b)
         second = self.pair(self.a, self.c)
@@ -114,21 +114,22 @@ class MultiRoomTests(unittest.TestCase):
                 self.assertEqual(run.call_count, n)
 
             wait_count(1)
-            self.assertIn(second, run.call_args.args[3])
+            self.assertIn(second, run.call_args.args[2])
             self.assertEqual(
                 self.call(self.a, "listener_status", room=first)["last_queued"], 0
             )
             self.call(self.a, "resume", room=first)
             wait_count(2)
-            self.assertIn(first, run.call_args.args[3])
+            self.assertIn(first, run.call_args.args[2])
             for call in run.call_args_list:
                 self.assertEqual(call.args[1], self.a["threadId"])
         finally:
             for rid in (first, second):
                 self.call(self.a, "stop", room=rid)
 
-    @patch("wake.enqueue")
+    @patch("wake.notify")
     def test_hybrid_delivery(self, enqueue):
+        self.client.options["handoff_seconds"] = 1
         room = self.pair(self.a, self.b)
         other = self.pair(self.a, self.c)
         seat = self.client.rooms[self.a["threadId"], room]
@@ -160,16 +161,14 @@ class MultiRoomTests(unittest.TestCase):
             end = time.monotonic() + 8
             while not enqueue.called and time.monotonic() < end:
                 time.sleep(0.05)
-            enqueue.assert_called_once_with(
-                seat.listener.exe, self.a["threadId"], 4, room
-            )
+            enqueue.assert_called_once_with(seat.listener.exe, self.a["threadId"], room)
             pending = wait()
             self.call(self.a, "pause", room=room)
             self.assertEqual(pending.result(1)["error"], "PAUSED")
         finally:
             self.call(self.a, "stop", room=room)
 
-    @patch("wake.enqueue")
+    @patch("wake.notify")
     def test_stdio_wait_and_cancel(self, enqueue):
         room = self.pair(self.a, self.b)
         catalog = tools(None, True)
@@ -219,3 +218,45 @@ class MultiRoomTests(unittest.TestCase):
             wait = self.client.dispatch("wait", {"room": room}, dst, defer=True)
             self.call(src, "send", room=room, mid="first", text="hello")
             self.assertEqual(wait.result(4)["message"]["text"], "hello")
+
+    @patch("wake.notify")
+    def test_unread_cooldown_history(self, notify):
+        self.client.options.update(cooldown_seconds=1, unread_limit=2, history_limit=2)
+        room = self.pair(self.a, self.b)
+        first = threading.Event()
+        second = threading.Event()
+
+        def record(*args):
+            (second if first.is_set() else first).set()
+            return "steer"
+
+        notify.side_effect = record
+        for i in range(3):
+            self.call(self.b, "send", text="hi", mid=str(i))
+        self.assertTrue(first.wait(2))
+        history = self.call(self.a, "history")
+        self.assertEqual(history["total"], 3)
+        self.assertEqual([m["seq"] for m in history["items"]], [2, 3])
+        self.assertEqual(self.call(self.a, "history", count_only=True)["items"], [])
+        self.assertEqual(self.call(self.a, "history", start=1, end=1)["matched"], 1)
+        batch = self.call(self.a, "unread")
+        self.assertTrue(batch["has_more"])
+        self.assertEqual([m["seq"] for m in batch["messages"]], [1, 2])
+        self.assertFalse(second.wait(0.2))
+        self.assertTrue(second.wait(2))
+        self.assertEqual(self.call(self.a, "wait")["message"]["seq"], 3)
+        self.assertFalse(self.call(self.a, "unread")["messages"])
+        time.sleep(1.1)
+        self.assertEqual(notify.call_count, 2)
+
+    @patch("wake.enqueue")
+    @patch("wake.notify", side_effect=ConnectionError)
+    def test_no_queue_on_proxy_failure(self, notify, queue):
+        self.pair(self.a, self.b)
+        self.call(self.b, "send", text="kept", mid="1")
+        deadline = time.monotonic() + 3
+        while not notify.called and time.monotonic() < deadline:
+            time.sleep(0.05)
+        notify.assert_called_once()
+        self.assertEqual(self.call(self.a, "unread")["messages"][0]["text"], "kept")
+        queue.assert_not_called()

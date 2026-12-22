@@ -31,7 +31,10 @@ def main():
         "MCP registration differs from this environment",
     )
     if "--wake-cli" in cmd:
-        require(b"--thread" in cli(exe, "queue", "--help"), "Codex queue unavailable")
+        require(
+            b"--sock" in cli(exe, "app-server", "proxy", "--help"),
+            "Codex proxy unavailable",
+        )
     probe(cmd)
     if args.online:
         from transport import post

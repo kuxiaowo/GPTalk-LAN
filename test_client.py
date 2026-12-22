@@ -27,6 +27,7 @@ class InstallerTests(unittest.TestCase):
                 "settings.py",
                 "transport.py",
                 "wake.py",
+                "direct.py",
             ]:
                 shutil.copyfile(installer.ROOT / f, Path(d) / f)
             installer.probe(

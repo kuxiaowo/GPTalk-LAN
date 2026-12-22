@@ -1,0 +1,9 @@
+{
+  "cooldown_seconds": 60,
+  "handoff_seconds": 0,
+  "wait_seconds": 50,
+  "poll_seconds": 60,
+  "unread_limit": 20,
+  "history_limit": 40,
+  "retry_seconds": 60
+}

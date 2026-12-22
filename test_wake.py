@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from bridge import Bridge
-from wake import Listener
+from wake import Listener, preferences
+from direct import insert
 
 
 class WakeTests(unittest.TestCase):
@@ -20,6 +21,28 @@ class WakeTests(unittest.TestCase):
         self.listener = Listener(sys.executable, self.rpc)
         self.listener.target = self.target
         self.message = {"message": {"seq": 3, "text": "PRIVATE_PEER_CONTENT"}}
+
+    def test_settings_and_direct_routes(self):
+        with TemporaryDirectory() as d:
+            path = Path(d) / "delivery.json"
+            self.assertEqual(preferences(path)["history_limit"], 40)
+            path.write_text('{"cooldown_seconds":12}')
+            self.assertEqual(preferences(path)["cooldown_seconds"], 12)
+            path.write_text('{"cooldown_seconds":false}')
+            with self.assertRaises(ValueError):
+                preferences(path)
+        host = Mock()
+        thread = dict(
+            id=self.target,
+            status=dict(type="active"),
+            turns=[dict(id="t", status="inProgress")],
+        )
+        host.call.return_value = {"thread": thread}
+        self.assertEqual(insert(host, self.target, "123456abcdef"), "steer")
+        self.assertEqual(host.call.call_args.kwargs["expectedTurnId"], "t")
+        thread["status"]["type"] = "idle"
+        self.assertEqual(insert(host, self.target, "123456abcdef"), "start")
+        self.assertEqual(host.call.call_args.args[0], "turn/start")
 
     def test_binding_requires_verified_join(self):
         with TemporaryDirectory() as d, patch("bridge.rpc") as rpc:

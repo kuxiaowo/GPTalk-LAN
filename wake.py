@@ -2,12 +2,45 @@
 
 from concurrent.futures import Future
 from pathlib import Path
+import json
+from direct import notify
 import re
 import subprocess
 import threading
 import time
 import sys
 from uuid import UUID
+
+
+DEFAULTS = dict(
+    cooldown_seconds=60,
+    handoff_seconds=0,
+    wait_seconds=50,
+    poll_seconds=60,
+    unread_limit=20,
+    history_limit=40,
+    retry_seconds=60,
+)
+
+
+def preferences(path):
+    options = DEFAULTS.copy()
+    if path.is_file():
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict) or data.keys() - options.keys():
+            raise ValueError("Unknown delivery option")
+        options.update(data)
+    for key, value in options.items():
+        maximum = {
+            "wait_seconds": 90,
+            "poll_seconds": 90,
+            "unread_limit": 100,
+            "history_limit": 500,
+        }.get(key, 86400)
+        minimum = 0 if key == "handoff_seconds" else 1
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise ValueError("Invalid delivery option: " + key)
+    return options
 
 
 def thread_id(meta):
@@ -62,6 +95,10 @@ class Listener:
         self.paused = threading.Event()
         self.gate = threading.Condition()
         self.pending = None
+        self.options = DEFAULTS.copy()
+        self.next_notice = 0
+        self.notice_error = None
+        self.last_notice = None
         self.last_queued = 0
         self.grace_until = 0
         self.target = None
@@ -82,7 +119,8 @@ class Listener:
             waiting=self.pending is not None,
             last_queued=self.last_queued,
             last_delivered=self.cursor,
-            last_error=self.error,
+            last_error=self.error or self.notice_error,
+            last_notice=self.last_notice,
         )
 
     def pause(self):
@@ -100,7 +138,10 @@ class Listener:
 
     def allow_handoff(self):
         with self.gate:
-            self.grace_until = time.monotonic() + 5
+            self.grace_until = time.monotonic() + (
+                self.options["handoff_seconds"] if self.room else 5
+            )
+            self.gate.notify_all()
 
     def finish_wait(self, result):
         with self.gate:
@@ -111,7 +152,9 @@ class Listener:
                 if not future.cancelled():
                     future.set_result(result)
 
-    def begin_wait(self, seconds=50):
+    def begin_wait(self, seconds=None):
+        if seconds is None:
+            seconds = self.options["wait_seconds"]
         with self.gate:
             if self.pending is not None:
                 return {"error": "ALREADY_WAITING"}
@@ -163,6 +206,63 @@ class Listener:
                 )
                 self.gate.notify_all()
 
+    def unread(self, limit):
+        # The v1 provider supports immediate, ordered reads via wait(seconds=0).
+        with self.gate:
+            after = self.cursor
+            items = []
+            more = False
+            deadline = time.monotonic() + 10
+            for i in range(limit + 1):
+                if items and time.monotonic() >= deadline:
+                    more = True
+                    break
+                result = self.request("wait", after=after, seconds=0)
+                if result.get("timeout"):
+                    break
+                if "message" not in result:
+                    return result
+                if i == limit:
+                    more = True
+                    break
+                msg = result["message"]
+                if msg["seq"] <= after:
+                    raise ValueError("Invalid cursor")
+                items.append(msg)
+                after = msg["seq"]
+            self.cursor = after
+            self.gate.notify_all()
+            return dict(messages=items, has_more=more)
+
+    def direct_delivery(self, result):
+        seq = result["message"]["seq"]
+        with self.gate:
+            if self.paused.is_set() or self.cancel.is_set() or seq <= self.cursor:
+                return
+            if self.pending is not None:
+                self.cursor = seq
+                self.finish_wait(result)
+                return
+            now = time.monotonic()
+            due = max(self.next_notice, self.grace_until)
+            if now < due:
+                self.gate.wait(min(due - now, max(0, self.expires - now)))
+                return
+            self.next_notice = now + self.options["cooldown_seconds"]
+        # Neither a notification nor a failed attempt consumes the message.
+        try:
+            self.last_notice = notify(self.exe, self.target, self.room)
+            self.notice_error = None
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            subprocess.SubprocessError,
+        ) as exc:
+            self.notice_error = "DIRECT_FAILED:" + type(exc).__name__
+            self.next_notice = time.monotonic() + self.options["retry_seconds"]
+
     def _poll(self):
         failures = 0
         while not self.cancel.is_set():
@@ -173,7 +273,10 @@ class Listener:
                 self.cancel.wait(0.25)
                 continue
             try:
-                result = self.request("wait", after=self.cursor, seconds=60)
+                after = self.cursor
+                result = self.request(
+                    "wait", after=after, seconds=self.options["poll_seconds"]
+                )
                 if self.cancel.is_set() or result.get("stopped"):
                     self.cancel.set()
                     return
@@ -184,7 +287,7 @@ class Listener:
                     failures = 0
                     continue
                 seq = result["message"]["seq"]
-                if type(seq) is not int or seq <= self.cursor:
+                if type(seq) is not int or seq <= after:
                     raise ValueError("Invalid cursor")
                 # The server may return a backlog even after a human stops a room.
                 history = self.request("status" if self.room else "history")
@@ -199,6 +302,10 @@ class Listener:
                     self.error = type(exc).__name__
                     return
                 self.cancel.wait(failures)
+                continue
+            if self.room:
+                failures = 0
+                self.direct_delivery(result)
                 continue
             if self.cancel.is_set():
                 return

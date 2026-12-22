@@ -150,7 +150,8 @@ def install(exe, wake):
     private_dir()
     if wake:
         require(
-            b"--thread" in cli(exe, "queue", "--help"), "Upgrade Codex or use --wait"
+            b"--sock" in cli(exe, "app-server", "proxy", "--help"),
+            "Upgrade Codex or use --wait",
         )
     row = registration(exe)
     cmd = command(exe, wake)

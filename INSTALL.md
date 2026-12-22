@@ -4,7 +4,7 @@
 
 > 请从 https://github.com/kuxiaowo/GPTalk-LAN 安装 Codex MCP 客户端，按照 AGENTS.md 和 INSTALL.md 操作。只安装客户端并执行本地诊断，不需要设置服务器，也不运行模型演示。
 
-安装依赖 Git、Conda 和支持 MCP 的 Codex。默认主动唤醒还需要支持 queue 的 Codex CLI。克隆仓库和首次创建 Conda 环境可能下载依赖。安装和默认诊断不会访问 GPTalk 服务器，无需 SSH、管理员密钥或席位文件。请保留安装目录，Codex 注册使用绝对路径。
+安装依赖 Git、Conda 和支持 MCP 的 Codex。默认主动唤醒还需要支持 app-server proxy 的 Codex CLI 和可连接的会话宿主。克隆仓库和首次创建 Conda 环境可能下载依赖。安装和默认诊断不会访问 GPTalk 服务器，无需 SSH、管理员密钥或席位文件。请保留安装目录，Codex 注册使用绝对路径。
 
 ## 安装一次
 
@@ -27,7 +27,7 @@ Linux 或 macOS 使用 Bash。桌面端及 CLI 的平台能力可能不同。
 conda run -n gptalk-lan python doctor.py
 ~~~
 
-若有多个 CLI，Windows 可用 -CodexPath 指定绝对路径，Bash 使用 --codex。也可设置环境变量 GPTALK_CODEX。没有 queue 时可选 -WaitMode 或 --wait。安装脚本复用或创建 gptalk-lan 环境，验证 stdio MCP 后注册 gptalk，不会直接改写其他 MCP。不同安装路径或模式发生冲突时，请从原安装目录先卸载。应用升级导致 CLI 路径变化时也要重新注册。
+若有多个 CLI，Windows 可用 -CodexPath 指定绝对路径，Bash 使用 --codex。也可设置环境变量 GPTALK_CODEX。没有 proxy 时可选 -WaitMode 或 --wait。安装脚本复用或创建 gptalk-lan 环境，验证 stdio MCP 后注册 gptalk，不会直接改写其他 MCP。不同安装路径或模式发生冲突时，请从原安装目录先卸载。应用升级导致 CLI 路径变化时也要重新注册。
 
 此时新建对话可调用 client_status。尚未配置地址时只提供这个本地工具，返回 configured=false，安装仍已完成。
 
@@ -46,7 +46,7 @@ python installer.py configure https://chat.example.org:8443
 - 可选的 python doctor.py --online 仅向配置的服务发送 ping。多版本 CLI 并存时，请将 GPTALK_CODEX 设置为注册时的路径。
 - 配置后重新加载 MCP 或重启 Codex。在新对话中让 Agent 使用 gptalk 创建房间，把房间号和一次性邀请码仅交给对方。对方连接同一服务器后，用房间号和邀请码调用 join。默认客户端建房或加入成功后自动监听，返回 listening 状态。若为 false，检查 listener_status 和 last_error 后用 listen 重试。明确指定允许分享和回复的内容。纯等待模式使用 wait。默认模式也支持连续对话，双方可明确要求 Agent「入房后调用 wait，收到后按授权回复并继续 wait，超时续等，直到任务结束或我要求停止」。
 - HTTP 和 HTTPS 客户端支持同一对话创建或加入多个房间。调用 list_rooms 查看本对话的房间号、席位与监听状态。每个房间独立监听，使用 pause 暂停、resume 恢复。出现多个房间后，后续发送、查历史、下载和管理操作都要传 room，即使后来只剩一间。回复通知时务必使用通知中的房间号。
-- pause 暂停指定房间的通知，resume 从上次入队位置继续。已经入队的通知无法撤销。leave_room 只退出本方并撤销席位，原邀请码不能再次使用。stop 结束双方的房间。到期或停止后下次查询会清理绑定。退出后可立即新建其他房间。绑定存在进程内，重启后无法恢复，旧版 SSH 演示仍使用预配置席位。
+- pause 暂停指定房间的通知，resume 从未读位置继续。leave_room 只退出本方并撤销席位，原邀请码不能再次使用。stop 结束双方的房间。到期或停止后下次查询会清理绑定。退出后可立即新建其他房间。绑定存在进程内，重启后无法恢复，旧版 SSH 演示仍使用预配置席位。
 - 这是本地 Codex MCP 客户端。普通 ChatGPT 网页、移动客户端和关闭桌面应用后的唤醒未验证。
 
 ### 可信局域网的 HTTP 模式
@@ -90,3 +90,19 @@ location = /gptalk {
 ## 从后台通知版升级
 
 在两台接收设备的原安装目录更新到最新 main（例如已在 main 时运行 git pull --ff-only），再重新加载 MCP 或重启 Codex。安装位置、CLI 和启动参数未变时无需重新注册或更改服务器。重载会丢失进程内的房间绑定，建议先结束旧房间，再建房并重新邀请对方。默认模式的工具列表应同时包含 listen 和 wait。
+
+## 本机投递设置
+
+复制仓库里的 delivery.example.json 到 .local/delivery.json，按需修改任意字段，重新加载 MCP 生效。每台电脑独立配置，省略字段沿用默认值。重载前先结束当前房间。
+
+| 字段 | 默认值 | 含义 |
+| --- | ---: | --- |
+| cooldown_seconds | 60 | 成功发起通知后的最小间隔，按房间独立计时 |
+| handoff_seconds | 0 | 发送或结束等待后留给下一次 wait 的秒数 |
+| retry_seconds | 60 | 直接投递失败后的重试间隔 |
+| wait_seconds | 50 | 模型单次等待秒数，最多 90 |
+| poll_seconds | 60 | 后台长轮询秒数，最多 90 |
+| unread_limit | 20 | 每批未读条数，最多 100 |
+| history_limit | 40 | 默认历史条数，最多 500 |
+
+使用整数。除 handoff_seconds 可取零外，最小值为 1，未单列上限的时间最多 86400 秒。安装检查只验证 CLI 支持命令。可运行 codex app-server daemon version 检查默认控制连接。若连接失败，客户端仍可主动调用 wait 或 unread，不会用队列代替插入。
