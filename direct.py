@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 import time
 import subprocess
 import threading
@@ -146,5 +147,7 @@ def notify(executable, target, room, yolo=False):
                 return insert(host, target, room, yolo)
         except WebSocketException as exc:
             raise ConnectionError("SHARED_HOST_UNAVAILABLE") from exc
+    if not Path(executable).is_file():
+        raise FileNotFoundError("CODEX_CLI_MISSING")
     with AppServer([str(executable), "app-server", "proxy"]) as host:
         return insert(host, target, room, yolo)
