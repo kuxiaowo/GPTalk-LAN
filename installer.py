@@ -156,23 +156,29 @@ def install(exe, wake):
     row = registration(exe)
     cmd = command(exe, wake)
     if row:
+        previous = read(RECORD) if RECORD.exists() else None
         require(
-            RECORD.exists()
-            and read(RECORD) == cmd
-            and matches(row, cmd)
-            and row["enabled"],
+            previous and matches(row, previous) and row["enabled"],
             "Existing gptalk entry differs or is unmanaged; not overwriting",
         )
-        probe(cmd)
-        print("Already installed")
-        return
+        if previous == cmd:
+            probe(cmd)
+            print("Already installed")
+            return
+        require(
+            wake
+            and previous[:-1] == cmd[:-1]
+            and Path(previous[-1]).is_absolute()
+            and not Path(previous[-1]).exists(),
+            "Existing gptalk entry differs; only a removed Codex executable can be refreshed",
+        )
     probe(cmd)
-    RECORD.write_text(json.dumps(cmd), encoding="utf8")
     cli(exe, "mcp", "add", "gptalk", "--", *cmd)
     row = registration(exe)
     require(
         row and matches(row, cmd) and row["enabled"], "Registration verification failed"
     )
+    RECORD.write_text(json.dumps(cmd), encoding="utf8")
     print("Registered gptalk. Open a new Codex chat after configuration.")
 
 

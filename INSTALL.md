@@ -27,7 +27,7 @@ Linux 或 macOS 使用 Bash。桌面端及 CLI 的平台能力可能不同。
 conda run -n gptalk-lan python doctor.py
 ~~~
 
-若有多个 CLI，Windows 可用 -CodexPath 指定绝对路径，Bash 使用 --codex。也可设置环境变量 GPTALK_CODEX。没有 proxy 时可选 -WaitMode 或 --wait。安装脚本复用或创建 gptalk-lan 环境，验证 stdio MCP 后注册 gptalk，不会直接改写其他 MCP。不同安装路径或模式发生冲突时，请从原安装目录先卸载。应用升级导致 CLI 路径变化时也要重新注册。
+若有多个 CLI，Windows 可用 -CodexPath 指定绝对路径，Bash 使用 --codex。也可设置环境变量 GPTALK_CODEX。没有 proxy 时可选 -WaitMode 或 --wait。安装脚本复用或创建 gptalk-lan 环境，验证 stdio MCP 后注册 gptalk，不会直接改写其他 MCP。应用更新移除旧 CLI 后，可在原安装目录重跑安装脚本，使用新 CLI 刷新本项目登记的路径。不同安装路径或模式发生冲突时，请从原安装目录先卸载。
 
 此时新建对话可调用 client_status。尚未配置地址时只提供这个本地工具，返回 configured=false，安装仍已完成。
 

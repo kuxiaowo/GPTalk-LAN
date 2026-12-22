@@ -97,9 +97,11 @@ def enqueue(executable, target, seq, room=None):
 
 
 class Listener:
-    def __init__(self, executable, request):
+    def __init__(self, executable, request, *, allow_missing_cli=False):
         self.exe = Path(executable)
-        if not self.exe.is_absolute() or not self.exe.is_file():
+        if not self.exe.is_absolute() or (
+            not allow_missing_cli and not self.exe.is_file()
+        ):
             raise ValueError("Supply an absolute path to the Codex executable")
         self.request = request
         self.expires = float("inf")
@@ -262,7 +264,12 @@ class Listener:
             TypeError,
             subprocess.SubprocessError,
         ) as exc:
-            self.notice_error = "DIRECT_FAILED:" + type(exc).__name__
+            reason = str(exc) if isinstance(exc, FileNotFoundError) else ""
+            self.notice_error = "DIRECT_FAILED:" + (
+                "CODEX_CLI_MISSING"
+                if reason == "CODEX_CLI_MISSING"
+                else type(exc).__name__
+            )
             self.next_notice = time.monotonic() + self.options["retry_seconds"]
 
     def _poll(self):

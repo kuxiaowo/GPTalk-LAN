@@ -321,7 +321,7 @@ class Client:
         for rid in ids:
             if not re.fullmatch("[a-f0-9]{12}", rid) or (target, rid) in self.rooms:
                 continue
-            seat = Bridge(self.path, self.wake_cli)
+            seat = Bridge(self.path, self.wake_cli, allow_missing_cli=True)
             identity = hashlib.sha256(
                 json.dumps([seat.config["url"], target, rid]).encode()
             ).hexdigest()
@@ -402,7 +402,7 @@ class Client:
                     return {"error": "INVALID_ROOM"}
                 if room in mine:
                     return {"error": "ALREADY_JOINED"}
-            seat = Bridge(self.path, self.wake_cli)
+            seat = Bridge(self.path, self.wake_cli, allow_missing_cli=True)
             rid = secrets.token_hex(6) if name == "create" else room
             identity = hashlib.sha256(
                 json.dumps([seat.config["url"], target, rid]).encode()
@@ -540,14 +540,18 @@ class Client:
 
 
 class Bridge:
-    def __init__(self, path, wake_cli=None):
+    def __init__(self, path, wake_cli=None, *, allow_missing_cli=False):
         self.path = path
         self.config = json.loads(path.read_text(encoding="utf8"))
         self.config["session"] = secrets.token_urlsafe(32)
         self.cursor = 0
         self.bound = None
         self.listener = (
-            Listener(wake_cli, lambda op, **kw: rpc(self.config, op, **kw))
+            Listener(
+                wake_cli,
+                lambda op, **kw: rpc(self.config, op, **kw),
+                allow_missing_cli=allow_missing_cli,
+            )
             if wake_cli
             else None
         )

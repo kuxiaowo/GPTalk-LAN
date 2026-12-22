@@ -416,6 +416,13 @@ class MultiRoomTests(unittest.TestCase):
             self.assertTrue(self.call(self.a, "wait")["timeout"])
             self.assertEqual(request.call_args.kwargs["seconds"], 3)
 
+    def test_removed_codex_cli_does_not_prevent_room_operations(self):
+        self.client.wake_cli = self.client.path.parent / "removed-cli"
+        room = self.pair(self.a, self.b)
+        pending = self.client.dispatch("wait", {"room": room}, self.b, defer=True)
+        self.call(self.a, "send", mid="first", text="hello")
+        self.assertEqual(pending.result(4)["message"]["text"], "hello")
+
     def test_restore_after_mcp_replacement(self):
         room = self.pair(self.a, self.b)
         old = self.client.rooms[self.a["threadId"], room]
