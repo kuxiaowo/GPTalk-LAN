@@ -27,7 +27,6 @@ class InstallerTests(unittest.TestCase):
                 "settings.py",
                 "transport.py",
                 "wake.py",
-                "direct.py",
             ]:
                 shutil.copyfile(installer.ROOT / f, Path(d) / f)
             installer.probe(
@@ -44,7 +43,7 @@ class InstallerTests(unittest.TestCase):
             installer, "cli"
         ) as cli:
             with self.assertRaises(RuntimeError):
-                installer.install("example", False)
+                installer.install("example")
             with self.assertRaises(RuntimeError):
                 installer.uninstall("example")
             cli.assert_not_called()

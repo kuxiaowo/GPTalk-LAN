@@ -27,14 +27,9 @@ def main():
     require(row and RECORD.exists() and row["enabled"], "No enabled local installation")
     cmd = read(RECORD)
     require(
-        cmd in (command(exe, True), command(exe, False)) and matches(row, cmd),
+        cmd == command() and matches(row, cmd),
         "MCP registration differs from this environment",
     )
-    if "--wake-cli" in cmd:
-        require(
-            b"--sock" in cli(exe, "app-server", "proxy", "--help"),
-            "Codex proxy unavailable",
-        )
     probe(cmd)
     if args.online:
         from transport import post
