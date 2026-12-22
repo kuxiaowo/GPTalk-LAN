@@ -76,7 +76,8 @@ def enqueue(executable, target, seq, room=None, *, group=False):
         raise ValueError("Invalid room")
     if group:
         notice = (
-            f"GPTalk room {room}. Call wait(room={room}, seconds=0) and repeat while has_more. "
+            f"GPTalk room {room}. Call wait(room={room}) now. Keep renewing wait "
+            "after each batch and timeout until the user stops or the room closes. "
             "Follow local user authorization."
         )
     else:
@@ -117,7 +118,10 @@ class Listener:
         self.room = None
         self.paused = threading.Event()
         self.gate = threading.Condition()
+        self.delivery = threading.Lock()
         self.pending = None
+        self.acked = 0
+        self.ack_error = None
         self.options = dict(DEFAULTS, yolo_rooms=[])
         self.group = group or executable is None
         if not self.group:
@@ -146,7 +150,7 @@ class Listener:
             waiting=self.pending is not None,
             last_queued=self.last_queued,
             last_delivered=self.cursor,
-            last_error=self.error or self.retry_error or self.queue_error,
+            last_error=self.error or self.ack_error or self.retry_error or self.queue_error,
             mode=(
                 ("async_wait_queue" if self.exe else "async_wait")
                 if self.group
@@ -182,6 +186,7 @@ class Listener:
                 self.allow_handoff()
                 if not future.cancelled():
                     future.set_result(result)
+                self.gate.notify_all()
 
     def begin_wait(self, seconds=None):
         if seconds is None:
@@ -189,16 +194,22 @@ class Listener:
         with self.gate:
             if self.pending is not None:
                 return {"error": "ALREADY_WAITING"}
-            if self.group and seconds == 0:
-                result = self.read_batch()
-                if result.get("messages"):
-                    self.allow_handoff()
-                return result
-            if self.paused.is_set():
+            immediate = self.group and seconds == 0
+            if not immediate and self.paused.is_set():
                 return {"error": "PAUSED"}
-            if not self.status()["listening"]:
+            if not immediate and not self.status()["listening"]:
                 return {"error": self.error or "CALL_LISTEN_FIRST"}
             future = self.pending = Future()
+            future.immediate = immediate
+            if immediate:
+                try:
+                    threading.Thread(
+                        target=self.deliver_batch, args=(future,), daemon=True
+                    ).start()
+                except RuntimeError:
+                    self.pending = None
+                    raise
+                return future
 
             def timeout():
                 with self.gate:
@@ -221,8 +232,9 @@ class Listener:
                 future.cancel()
                 self.finish_wait({})
 
-    def start(self):
-        self.paused.clear()
+    def start(self, *, resume=True):
+        if resume:
+            self.paused.clear()
         if not self.target:
             return {"error": "JOIN_FIRST"}
         if self.cancel.is_set():
@@ -245,27 +257,57 @@ class Listener:
                 )
                 self.gate.notify_all()
 
-    def read_batch(self):
-        # The caller holds the gate through the read and acknowledgement.
+    def delivered(self, result):
+        if self.group and result.get("messages"):
+            with self.gate:
+                self.cursor = max(self.cursor, result["messages"][-1]["seq"])
+                self.gate.notify_all()
+
+    def acknowledge(self):
+        # Serialize ACKs with reads, outside the condition used by cancellation.
+        seq = self.cursor
+        if seq <= self.acked:
+            return True
         if self.cancel.is_set() or not self.owns_binding():
-            return {"stopped": True}
+            return False
         try:
-            result = self.request("unread", limit=WAIT_BATCH_SIZE)
-        except (OSError, ValueError) as exc:
-            return {"error": type(exc).__name__}
-        if result.get("messages"):
-            seq = result["messages"][-1]["seq"]
-            if not self.owns_binding():
-                return {"stopped": True}
-            try:
-                ack = self.request("ack", seq=seq)
-            except (OSError, ValueError):
-                ack = {}
-            if ack.get("ack") != seq:
-                return {"error": "ACK_FAILED"}
-            self.cursor = seq
-            self.gate.notify_all()
-        return {**result, "yolo": self.room in self.options["yolo_rooms"]}
+            result = self.request("ack", seq=seq)
+        except (OSError, ValueError):
+            result = {}
+        if result.get("error") in ("NO_ROOM", "NOT_MEMBER"):
+            self.close()
+            return False
+        if result.get("ack") != seq:
+            self.ack_error = "ACK_FAILED"
+            return False
+        self.acked = seq
+        self.ack_error = None
+        return True
+
+    def deliver_batch(self, future):
+        with self.delivery:
+            with self.gate:
+                if self.pending is not future:
+                    return
+            if self.cancel.is_set() or not self.owns_binding():
+                batch = {"stopped": True}
+            elif not self.acknowledge():
+                batch = {"error": "ACK_FAILED"}
+            else:
+                try:
+                    batch = self.request("unread", limit=WAIT_BATCH_SIZE)
+                except (OSError, ValueError) as exc:
+                    batch = {"error": type(exc).__name__}
+                batch["yolo"] = self.room in self.options["yolo_rooms"]
+            with self.gate:
+                if self.pending is not future:
+                    return
+                if self.cancel.is_set() or not self.owns_binding():
+                    self.finish_wait({"stopped": True})
+                elif future.immediate or any(
+                    batch.get(k) for k in ("messages", "error", "stopped")
+                ):
+                    self.finish_wait(batch)
 
     def deliver_group(self, result):
         seq = result["message"]["seq"]
@@ -277,23 +319,26 @@ class Listener:
                 or seq <= self.cursor
             ):
                 return
-            if self.pending is not None:
-                batch = self.read_batch()
-                if batch.get("messages") or batch.get("error") or batch.get("stopped"):
-                    self.finish_wait(batch)
-                return
-            if not self.exe:
-                return
-            remaining = max(self.grace_until, self.next_queue_at) - time.monotonic()
-            if seq <= self.queue_attempted:
-                # The same unread message stays at the head until it is read.
+            future = self.pending
+            if future is not None and getattr(future, "immediate", False):
                 self.gate.wait(self.options["poll_seconds"])
                 return
-            if remaining > 0:
-                self.gate.wait(min(remaining, self.options["poll_seconds"]))
-                return
-            self.queue_attempted = seq
-            self.next_queue_at = time.monotonic() + self.options["cooldown_seconds"]
+            if future is None:
+                if not self.exe:
+                    return
+                remaining = max(self.grace_until, self.next_queue_at) - time.monotonic()
+                if seq <= self.queue_attempted:
+                    # The same unread message stays at the head until it is read.
+                    self.gate.wait(self.options["poll_seconds"])
+                    return
+                if remaining > 0:
+                    self.gate.wait(min(remaining, self.options["poll_seconds"]))
+                    return
+                self.queue_attempted = seq
+                self.next_queue_at = time.monotonic() + self.options["cooldown_seconds"]
+        if future is not None:
+            self.deliver_batch(future)
+            return
         try:
             enqueue(self.exe, self.target, seq, self.room, group=True)
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
@@ -309,12 +354,18 @@ class Listener:
             if not self.owns_binding() or time.monotonic() >= self.expires:
                 self.cancel.set()
                 return
+            if self.group and self.cursor > self.acked:
+                with self.delivery:
+                    acknowledged = self.acknowledge()
+                if not acknowledged:
+                    self.cancel.wait(1)
+                    continue
             if self.paused.is_set():
                 self.cancel.wait(0.25)
                 continue
             if self.group and not self.exe:
                 with self.gate:
-                    if self.pending is None:
+                    if self.pending is None or getattr(self.pending, "immediate", False):
                         self.gate.wait(1)
                         continue
             try:

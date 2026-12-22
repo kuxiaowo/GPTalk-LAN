@@ -1,5 +1,6 @@
 """Offline installer and local TLS tests. Neither needs Codex credentials."""
 
+from argparse import Namespace
 import json
 from pathlib import Path
 import shutil
@@ -19,6 +20,24 @@ from transport import endpoint, post
 
 
 class InstallerTests(unittest.TestCase):
+    def test_configure_retries_with_an_abandoned_temporary_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            profile = base / "client.json"
+            old_temp = base / "client.tmp"
+            old_temp.write_text("incomplete", encoding="utf8")
+            args = Namespace(address="https://chat.example", attachment=None, ca=None)
+            with (
+                patch.object(installer, "private_dir"),
+                patch.object(installer, "PROFILE", profile),
+            ):
+                with patch.object(Path, "replace", side_effect=OSError("write interrupted")):
+                    with self.assertRaises(OSError):
+                        installer.configure(args)
+                installer.configure(args)
+            self.assertEqual(installer.read(profile), {"url": args.address})
+            self.assertEqual(set(base.iterdir()), {profile, old_temp})
+
     def test_offline_mcp(self):
         with tempfile.TemporaryDirectory() as d:
             for f in [

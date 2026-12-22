@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile
 
 from attachments import MAX_BYTES, valid_name
 from codex_config import AppServer
@@ -243,10 +244,21 @@ def configure(args):
         profile["staged"] = str(path)
     if args.ca:
         profile["ca"] = str(args.ca.resolve(strict=True))
-    temp = PROFILE.with_suffix(".tmp")
-    with temp.open("x", encoding="utf8") as output:
-        json.dump(profile, output)
-    temp.replace(PROFILE)
+    output = NamedTemporaryFile(
+        dir=PROFILE.parent,
+        prefix="client-",
+        suffix=".tmp",
+        delete=False,
+        encoding="utf8",
+        mode="w",
+    )
+    temp = Path(output.name)
+    try:
+        with output:
+            json.dump(profile, output)
+        temp.replace(PROFILE)
+    finally:
+        temp.unlink(missing_ok=True)
     print("Local address saved. Reload MCP before using the room.")
 
 
