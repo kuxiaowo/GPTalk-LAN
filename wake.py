@@ -11,6 +11,7 @@ import sys
 from uuid import UUID
 
 
+WAIT_BATCH_SIZE = 50
 DEFAULTS = dict(
     cooldown_seconds=60,
     handoff_seconds=5,
@@ -19,7 +20,6 @@ DEFAULTS = dict(
     invite_seconds=600,
     wait_seconds=50,
     poll_seconds=5,
-    unread_limit=20,
     history_limit=40,
 )
 
@@ -28,7 +28,7 @@ def preferences(path):
     options = dict(DEFAULTS, yolo_rooms=[])
     if path.is_file():
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-        obsolete = {"retry_seconds"}
+        obsolete = {"retry_seconds", "unread_limit"}
         if not isinstance(data, dict) or data.keys() - options.keys() - obsolete:
             raise ValueError("Unknown delivery option")
         options.update((key, val) for key, val in data.items() if key in options)
@@ -45,7 +45,6 @@ def preferences(path):
             "capacity": 20,
             "wait_seconds": 90,
             "poll_seconds": 90,
-            "unread_limit": 100,
             "history_limit": 500,
         }.get(key, 86400)
         minimum = {"capacity": 2, "handoff_seconds": 0}.get(key, 1)
@@ -63,7 +62,7 @@ def thread_id(meta):
     return value if value == raw else None
 
 
-def enqueue(executable, target, seq, room=None, *, unread=False):
+def enqueue(executable, target, seq, room=None, *, group=False):
     # Never put peer text, paths, or credentials into a CLI prompt.
     if (
         type(seq) is not int
@@ -74,9 +73,9 @@ def enqueue(executable, target, seq, room=None, *, unread=False):
         raise ValueError("Invalid notification")
     if room is not None and not re.fullmatch("[0-9a-f]{12}", room):
         raise ValueError("Invalid room")
-    if unread:
+    if group:
         notice = (
-            f"GPTalk room {room}. Call unread(room={room}) and repeat while has_more. "
+            f"GPTalk room {room}. Call wait(room={room}, seconds=0) and repeat while has_more. "
             "Follow local user authorization."
         )
     else:
@@ -187,6 +186,11 @@ class Listener:
         with self.gate:
             if self.pending is not None:
                 return {"error": "ALREADY_WAITING"}
+            if self.group and seconds == 0:
+                result = self.read_batch()
+                if result.get("messages"):
+                    self.allow_handoff()
+                return result
             if self.paused.is_set():
                 return {"error": "PAUSED"}
             if not self.status()["listening"]:
@@ -196,7 +200,10 @@ class Listener:
             def timeout():
                 with self.gate:
                     if self.pending is future:
-                        self.finish_wait({"timeout": True})
+                        result = {"timeout": True}
+                        if self.group:
+                            result.update(messages=[], has_more=False)
+                        self.finish_wait(result)
 
             timer = threading.Timer(seconds, timeout)
             timer.daemon = True
@@ -235,27 +242,27 @@ class Listener:
                 )
                 self.gate.notify_all()
 
-    def deliver_wait(self, result):
-        seq = result["message"]["seq"]
-        with self.gate:
-            if (
-                self.pending is None
-                or self.paused.is_set()
-                or self.cancel.is_set()
-                or not self.owns_binding()
-                or seq <= self.cursor
-            ):
-                return
+    def read_batch(self):
+        # The caller holds the gate through the read and acknowledgement.
+        if self.cancel.is_set() or not self.owns_binding():
+            return {"stopped": True}
+        try:
+            result = self.request("unread", limit=WAIT_BATCH_SIZE)
+        except (OSError, ValueError) as exc:
+            return {"error": type(exc).__name__}
+        if result.get("messages"):
+            seq = result["messages"][-1]["seq"]
+            if not self.owns_binding():
+                return {"stopped": True}
             try:
                 ack = self.request("ack", seq=seq)
             except (OSError, ValueError):
                 ack = {}
             if ack.get("ack") != seq:
-                self.finish_wait({"error": "ACK_FAILED"})
-                return
-            result["yolo"] = self.room in self.options["yolo_rooms"]
+                return {"error": "ACK_FAILED"}
             self.cursor = seq
-            self.finish_wait(result)
+            self.gate.notify_all()
+        return {**result, "yolo": self.room in self.options["yolo_rooms"]}
 
     def deliver_group(self, result):
         seq = result["message"]["seq"]
@@ -268,7 +275,9 @@ class Listener:
             ):
                 return
             if self.pending is not None:
-                self.deliver_wait(result)
+                batch = self.read_batch()
+                if batch.get("messages") or batch.get("error") or batch.get("stopped"):
+                    self.finish_wait(batch)
                 return
             if not self.exe:
                 return
@@ -283,7 +292,7 @@ class Listener:
             self.queue_attempted = seq
             self.next_queue_at = time.monotonic() + self.options["cooldown_seconds"]
         try:
-            enqueue(self.exe, self.target, seq, self.room, unread=True)
+            enqueue(self.exe, self.target, seq, self.room, group=True)
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             # An ambiguous failure may already have queued the notice.
             self.queue_error = type(exc).__name__
