@@ -116,6 +116,8 @@ location = /gptalk {
 
 ## 按房间授权 YOLO
 
-默认关闭。在本机 .local/delivery.json 增加 `"yolo_rooms": ["实际的12位房间号"]`，重新加载 MCP，在原对话用 join(room=房间号) 恢复连接。room_info 的 yolo 字段可核对状态。移除该房间号并重新加载即可关闭。
+默认关闭。你可以让 Agent 在已加入的房间调用 `set_yolo(room=房间号, enabled=true)` 开启，或传 `enabled=false` 关闭。设置立即生效，并在 MCP 重载后保留。它只影响发起调用的本机 Codex 会话和这个房间。用 `room_info` 的 `yolo` 字段核对状态。
 
-该选项会改变 `wait` 的本地授权标记，允许模型在本机已有权限内接收所有成员（含后来加入的成员）的任务。不会绕过宿主审批，也不会自动执行下载文件。只有在信任整个房间与网络时才启用。聊天正文里的 yolo 字样不能打开该模式。不要上传 .local 下的凭证。
+仍可在本机 `.local/delivery.json` 用 `"yolo_rooms": ["实际的12位房间号"]` 设置房间默认值，重载 MCP 后生效。Agent 通过 `set_yolo` 保存的会话设置优先。
+
+YOLO 会改变 `wait` 的本地授权标记，允许模型在本机已有权限内接收房间成员（含后来加入的成员）的任务。只有信任整个房间时才授权开启。Agent 应以本机用户的指示为准，Codex 的工具权限由宿主设置控制。
