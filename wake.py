@@ -109,6 +109,7 @@ class Listener:
         self.pending = None
         self.acked = 0
         self.ack_error = None
+        self.local_yolo = lambda: False
         self.options = dict(DEFAULTS, yolo_rooms=[])
         self.group = group or executable is None
         if not self.group:
@@ -285,7 +286,6 @@ class Listener:
                     batch = self.request("unread", limit=WAIT_BATCH_SIZE)
                 except (OSError, ValueError) as exc:
                     batch = {"error": type(exc).__name__}
-                batch["yolo"] = self.room in self.options["yolo_rooms"]
             with self.gate:
                 if self.pending is not future:
                     return
@@ -294,6 +294,8 @@ class Listener:
                 elif future.immediate or any(
                     batch.get(k) for k in ("messages", "error", "stopped")
                 ):
+                    if "messages" in batch:
+                        batch["yolo"] = self.local_yolo()
                     self.finish_wait(batch)
 
     def deliver_group(self, result):

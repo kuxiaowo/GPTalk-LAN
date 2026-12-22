@@ -402,6 +402,43 @@ class MultiRoomTests(unittest.TestCase):
         self.client.options["yolo_rooms"] = [room]
         self.assertTrue(self.call(self.a, "join", room=room)["yolo"])
         self.assertFalse(self.call(self.b, "room_info")["yolo"])
+        self.assertFalse(self.call(self.a, "set_yolo", enabled=False)["yolo"])
+        self.assertFalse(self.call(self.a, "room_info")["yolo"])
+
+    def test_set_yolo_applies_to_the_bound_room_across_workers(self):
+        first = self.pair(self.a, self.b)
+        second = self.pair(self.a, self.c)
+        other_thread = {"threadId": str(uuid4())}
+        self.assertEqual(
+            self.call(other_thread, "set_yolo", room=first, enabled=True)["error"],
+            "ROOM_NOT_BOUND",
+        )
+        self.assertEqual(
+            self.call(self.a, "set_yolo", room=first, enabled="true")["error"],
+            "INVALID_ENABLED",
+        )
+        waiting = self.client.dispatch("wait", {"room": first}, self.a, defer=True)
+
+        replacement = Client(self.client.path)
+        self.addCleanup(replacement.close)
+        self.assertTrue(
+            replacement.dispatch("set_yolo", {"room": first, "enabled": True}, self.a)["yolo"]
+        )
+        self.call(self.b, "send", room=first, mid="1", text="test")
+        batch = waiting.result(3)
+        self.assertTrue(batch["yolo"])
+        waiting.listener.delivered(batch)
+        self.assertFalse(self.call(self.b, "room_info", room=first)["yolo"])
+        self.assertFalse(self.call(self.a, "room_info", room=second)["yolo"])
+
+        reloaded = Client(self.client.path)
+        self.addCleanup(reloaded.close)
+        self.assertTrue(reloaded.dispatch("room_info", {"room": first}, self.a)["yolo"])
+        self.assertFalse(
+            reloaded.dispatch("set_yolo", {"room": first, "enabled": False}, self.a)["yolo"]
+        )
+        self.assertFalse(self.call(self.a, "room_info", room=first)["yolo"])
+        self.assertFalse(self.call(self.a, "wait", seconds=0, room=first)["yolo"])
 
     def test_capacity_timing_and_bulk_invites(self):
         self.client.options.update(capacity=2, room_seconds=100, invite_seconds=15)
