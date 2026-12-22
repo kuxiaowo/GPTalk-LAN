@@ -1,9 +1,13 @@
 {
   "cooldown_seconds": 60,
+  "room_seconds": 3600,
+  "capacity": 20,
+  "invite_seconds": 600,
   "handoff_seconds": 0,
   "wait_seconds": 50,
   "poll_seconds": 60,
   "unread_limit": 20,
   "history_limit": 40,
-  "retry_seconds": 60
+  "retry_seconds": 60,
+  "yolo_rooms": []
 }

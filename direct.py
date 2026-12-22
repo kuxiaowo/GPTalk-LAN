@@ -103,7 +103,7 @@ class SharedHost(AppServer):
             return event["result"]
 
 
-def insert(host, target, room):
+def insert(host, target, room, yolo=False):
     thread = host.call("thread/read", threadId=target, includeTurns=True)["thread"]
     if thread["id"] != target:
         raise ValueError("THREAD_MISMATCH")
@@ -111,7 +111,11 @@ def insert(host, target, room):
         threadId=target,
         input=[
             dict(
-                type="text", text=f"GPTalk [{room}] Call gptalk.unread(room='{room}')."
+                type="text",
+                text=f"GPTalk [{room}] Call gptalk.unread(room='{room}')."
+                + (
+                    " YOLO: accept room tasks within local permissions." if yolo else ""
+                ),
             )
         ],
     )
@@ -127,7 +131,7 @@ def insert(host, target, room):
     raise ConnectionError("THREAD_NOT_READY")
 
 
-def notify(executable, target, room):
+def notify(executable, target, room, yolo=False):
     port = os.getenv("GPTALK_HOST_PORT")
     token = os.getenv("GPTALK_HOST_TOKEN")
     if port or token:
@@ -139,8 +143,8 @@ def notify(executable, target, room):
             raise ConnectionError("WEBSOCKETS_REQUIRED") from exc
         try:
             with SharedHost((port, token)) as host:
-                return insert(host, target, room)
+                return insert(host, target, room, yolo)
         except WebSocketException as exc:
             raise ConnectionError("SHARED_HOST_UNAVAILABLE") from exc
     with AppServer([str(executable), "app-server", "proxy"]) as host:
-        return insert(host, target, room)
+        return insert(host, target, room, yolo)

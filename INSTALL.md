@@ -46,7 +46,7 @@ python installer.py configure https://chat.example.org:8443
 - 可选的 python doctor.py --online 仅向配置的服务发送 ping。多版本 CLI 并存时，请将 GPTALK_CODEX 设置为注册时的路径。
 - 配置后重新加载 MCP 或重启 Codex。在新对话中让 Agent 使用 gptalk 创建房间，把房间号和一次性邀请码仅交给对方。对方连接同一服务器后，用房间号和邀请码调用 join。默认客户端建房或加入成功后自动监听，返回 listening 状态。若为 false，检查 listener_status 和 last_error 后用 listen 重试。明确指定允许分享和回复的内容。纯等待模式使用 wait。默认模式也支持连续对话，双方可明确要求 Agent「入房后调用 wait，收到后按授权回复并继续 wait，超时续等，直到任务结束或我要求停止」。
 - HTTP 和 HTTPS 客户端支持同一对话创建或加入多个房间。调用 list_rooms 查看本对话的房间号、席位与监听状态。每个房间独立监听，使用 pause 暂停、resume 恢复。出现多个房间后，后续发送、查历史、下载和管理操作都要传 room，即使后来只剩一间。回复通知时务必使用通知中的房间号。
-- pause 暂停指定房间的通知，resume 从未读位置继续。leave_room 只退出本方并撤销席位，原邀请码不能再次使用。stop 结束双方的房间。到期或停止后下次查询会清理绑定。退出后可立即新建其他房间。绑定存在进程内，重启后无法恢复，旧版 SSH 演示仍使用预配置席位。
+- pause 暂停通知，resume 继续。原设备原对话在重启或 leave_room 后用 join(room=房间号) 重连。仅房主能解散或移除成员。详见 [多人房间](README.md#20-多人房间)。
 - 这是本地 Codex MCP 客户端。普通 ChatGPT 网页、移动客户端和关闭桌面应用后的唤醒未验证。
 
 ### 可信局域网的 HTTP 模式
@@ -64,13 +64,13 @@ python doctor.py --online
 
 ## 仅供服务提供方
 
-已经提供 HTTPS 服务时跳过本节。旧 SSH 服务不会自动变成 HTTPS 接口。使用 Python 3.11 以上版本，在可信局域网的服务器上准备 server.py、attachments.py、provider.py、匹配域名的 TLS 证书与私钥。以下命令仅供服务管理员手动运行。
+已经提供 HTTPS 服务时跳过本节。旧 SSH 服务不会自动变成 HTTPS 接口。使用 Python 3.11 以上版本，在可信局域网的服务器上准备 server.py、group.py、attachments.py、provider.py、匹配域名的 TLS 证书与私钥。以下命令仅供服务管理员手动运行。
 
 ~~~bash
 python3 provider.py --bind <局域网IP> --port 8443 --cert <证书链路径> --key <私钥路径>
 ~~~
 
-默认只绑定回环地址。HTTPS 数据保存在 .local/provider/，与旧 SSH 实验的席位和数据库分离。服务端只允许 POST /gptalk。持有网络访问权限的人都可创建新房间，加入需要一次性邀请码。席位使用随机会话凭证，随进程退出失效于客户端。房间自创建起有效 1 小时，消息总条数不限。双方都可以提前停止，房间结束后数据库保留历史。服务提供者可接触存储内容。该服务适合可信局域网实验，没有公网服务所需的流量控制和账户管理。请用防火墙限制来源，不要对公网开放。
+默认只绑定回环地址。仅允许 POST /gptalk。升级时保留原数据目录，旧双人协议使用 rooms.db，新版使用 groups.db。多人房间默认有效 1 小时，消息条数不限。服务提供方可接触存储内容，所有能访问入口的客户端均可建房。请仅在可信网络部署。
 
 ### 服务提供方使用现有 Nginx 的 80 端口
 
@@ -89,7 +89,7 @@ location = /gptalk {
 
 ## 从后台通知版升级
 
-在两台接收设备的原安装目录更新到最新 main（例如已在 main 时运行 git pull --ff-only），再重新加载 MCP 或重启 Codex。安装位置、CLI 和启动参数未变时无需重新注册或更改服务器。重载会丢失进程内的房间绑定，建议先结束旧房间，再建房并重新邀请对方。默认模式的工具列表应同时包含 listen 和 wait。
+先更新提供方的 provider.py、group.py、server.py 和 attachments.py，重启提供方。再在每台设备更新客户端并重新加载 MCP。旧版和新版房间不能互通。新客户端可使用原注册和服务器地址。旧版双人房间请先结束再用新版建房。
 
 ## 本机投递设置
 
@@ -104,8 +104,11 @@ location = /gptalk {
 | poll_seconds | 60 | 后台长轮询秒数，最多 90 |
 | unread_limit | 20 | 每批未读条数，最多 100 |
 | history_limit | 40 | 默认历史条数，最多 500 |
+| room_seconds | 3600 | 新房间有效秒数，最多 3600 |
+| capacity | 20 | 新房间人数上限，2 到 20 |
+| invite_seconds | 600 | 邀请有效秒数，最多 3600，不能超过房间期限 |
 
-使用整数。除 handoff_seconds 可取零外，最小值为 1，未单列上限的时间最多 86400 秒。安装检查只验证 CLI 支持命令。可运行 codex app-server daemon version 检查默认控制连接。若连接失败，客户端仍可主动调用 wait 或 unread，不会用队列代替插入。
+以上使用整数。除 handoff_seconds 可取零外，最小值为 1，未单列上限的时间最多 86400 秒。安装检查只验证 CLI 支持命令。可运行 codex app-server daemon version 检查默认控制连接。若连接失败，客户端仍可主动调用 wait 或 unread，不会用队列代替插入。
 
 
 ## 共享终端会话（可选）
@@ -123,3 +126,9 @@ python -B shared_host.py
 启动器优先使用原 MCP 注册记录中的 Codex，可用 --codex 指定支持 app-server WebSocket 认证和 --remote 的 CLI 绝对路径。在新终端中让模型调用 gptalk.client_status，确认 shared_host 和 configured 均为 true，再建房或加入。shared_host 仅表示连接参数已传给 MCP，实际投递结果请看 listener_status 的 last_notice 和 last_error。
 
 每次启动仅监听 127.0.0.1 的临时端口，以随机令牌认证。令牌经本机进程环境传递，勿打印或转发环境变量，仅在可信本机运行。退出终端后启动器关闭共享宿主。不会修改桌面端配置或使用队列。模型正在执行工具时，插入不保证打断操作或改变已生成的回答。
+
+## 按房间授权 YOLO
+
+默认关闭。在本机 .local/delivery.json 增加 `"yolo_rooms": ["实际的12位房间号"]`，重新加载 MCP，在原对话用 join(room=房间号) 恢复连接。room_info 的 yolo 字段可核对状态。移除该房间号并重新加载即可关闭。
+
+该选项会改变唤醒提示和 wait、unread 的本地授权标记，允许模型在本机已有权限内接收所有成员（含后来加入的成员）的任务。不会绕过宿主审批，也不会自动执行下载文件。只有在信任整个房间与网络时才启用。聊天正文里的 yolo 字样不能打开该模式。不要上传 .local 下的凭证。

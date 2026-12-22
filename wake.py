@@ -14,6 +14,9 @@ from uuid import UUID
 
 DEFAULTS = dict(
     cooldown_seconds=60,
+    room_seconds=3600,
+    capacity=20,
+    invite_seconds=600,
     handoff_seconds=0,
     wait_seconds=50,
     poll_seconds=60,
@@ -24,20 +27,29 @@ DEFAULTS = dict(
 
 
 def preferences(path):
-    options = DEFAULTS.copy()
+    options = dict(DEFAULTS, yolo_rooms=[])
     if path.is_file():
         data = json.loads(path.read_text(encoding="utf-8-sig"))
         if not isinstance(data, dict) or data.keys() - options.keys():
             raise ValueError("Unknown delivery option")
         options.update(data)
     for key, value in options.items():
+        if key == "yolo_rooms":
+            if not isinstance(value, list) or not all(
+                isinstance(r, str) and re.fullmatch("[0-9a-f]{12}", r) for r in value
+            ):
+                raise ValueError("Invalid yolo_rooms")
+            continue
         maximum = {
+            "room_seconds": 3600,
+            "invite_seconds": 3600,
+            "capacity": 20,
             "wait_seconds": 90,
             "poll_seconds": 90,
             "unread_limit": 100,
             "history_limit": 500,
         }.get(key, 86400)
-        minimum = 0 if key == "handoff_seconds" else 1
+        minimum = {"handoff_seconds": 0, "capacity": 2}.get(key, 1)
         if type(value) is not int or not minimum <= value <= maximum:
             raise ValueError("Invalid delivery option: " + key)
     return options
@@ -95,7 +107,8 @@ class Listener:
         self.paused = threading.Event()
         self.gate = threading.Condition()
         self.pending = None
-        self.options = DEFAULTS.copy()
+        self.options = dict(DEFAULTS, yolo_rooms=[])
+        self.group = False
         self.next_notice = 0
         self.notice_error = None
         self.last_notice = None
@@ -206,40 +219,22 @@ class Listener:
                 )
                 self.gate.notify_all()
 
-    def unread(self, limit):
-        # The v1 provider supports immediate, ordered reads via wait(seconds=0).
-        with self.gate:
-            after = self.cursor
-            items = []
-            more = False
-            deadline = time.monotonic() + 10
-            for i in range(limit + 1):
-                if items and time.monotonic() >= deadline:
-                    more = True
-                    break
-                result = self.request("wait", after=after, seconds=0)
-                if result.get("timeout"):
-                    break
-                if "message" not in result:
-                    return result
-                if i == limit:
-                    more = True
-                    break
-                msg = result["message"]
-                if msg["seq"] <= after:
-                    raise ValueError("Invalid cursor")
-                items.append(msg)
-                after = msg["seq"]
-            self.cursor = after
-            self.gate.notify_all()
-            return dict(messages=items, has_more=more)
-
     def direct_delivery(self, result):
         seq = result["message"]["seq"]
         with self.gate:
             if self.paused.is_set() or self.cancel.is_set() or seq <= self.cursor:
                 return
             if self.pending is not None:
+                if self.group:
+                    try:
+                        ack = self.request("ack", seq=seq)
+                        if ack.get("ack") != seq:
+                            self.finish_wait({"error": "ACK_FAILED"})
+                            return
+                    except (OSError, ValueError):
+                        self.finish_wait({"error": "ACK_FAILED"})
+                        return
+                    result["yolo"] = self.room in self.options["yolo_rooms"]
                 self.cursor = seq
                 self.finish_wait(result)
                 return
@@ -251,7 +246,12 @@ class Listener:
             self.next_notice = now + self.options["cooldown_seconds"]
         # Neither a notification nor a failed attempt consumes the message.
         try:
-            self.last_notice = notify(self.exe, self.target, self.room)
+            self.last_notice = notify(
+                self.exe,
+                self.target,
+                self.room,
+                **({"yolo": True} if self.room in self.options["yolo_rooms"] else {}),
+            )
             self.notice_error = None
         except (
             OSError,
