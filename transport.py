@@ -34,7 +34,7 @@ def endpoint(value):
 
 def post(config, data):
     url = urlsplit(endpoint(config["url"]))
-    timeout = 105 if data["op"] == "wait" else 30
+    timeout = 105 if data["op"] in ("wait", "v2_wait") else 30
     if url.scheme == "http":
         if config.get("ca"):
             raise ValueError("HTTP cannot use a CA")

@@ -415,3 +415,25 @@ class MultiRoomTests(unittest.TestCase):
         with patch("bridge.rpc", return_value={"timeout": True}) as request:
             self.assertTrue(self.call(self.a, "wait")["timeout"])
             self.assertEqual(request.call_args.kwargs["seconds"], 3)
+
+    def test_restore_after_mcp_replacement(self):
+        room = self.pair(self.a, self.b)
+        old = self.client.rooms[self.a["threadId"], room]
+        self.call(self.a, "pause")
+        replacement = Client(self.client.path, sys.executable)
+        self.addCleanup(
+            lambda: [s.listener.close() for s in replacement.rooms.values()]
+        )
+
+        def invoke(op, **args):
+            return replacement.dispatch(op, args, self.a)
+
+        self.assertTrue(invoke("list_rooms")["rooms"][0]["paused"])
+        self.assertFalse(old.listener.owns_binding())
+        self.assertTrue(invoke("resume")["listening"])
+        self.call(self.b, "send", text="still here", mid="1")
+        self.assertEqual(invoke("unread")["messages"][0]["text"], "still here")
+        self.call(self.b, "leave_room")
+        self.assertEqual(replacement.dispatch("list_rooms", {}, self.b)["rooms"], [])
+        self.assertEqual(invoke("room_info")["member_count"], 1)
+        invoke("dissolve")
