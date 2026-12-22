@@ -4,7 +4,7 @@
   "room_seconds": 3600,
   "capacity": 20,
   "invite_seconds": 600,
-  "wait_seconds": 50,
+  "wait_seconds": 300,
   "poll_seconds": 5,
   "history_limit": 40,
   "yolo_rooms": []
