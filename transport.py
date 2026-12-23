@@ -4,7 +4,21 @@ from urllib.parse import urlsplit
 from ipaddress import IPv4Address, IPv4Network
 import http.client
 import json
+import re
 import ssl
+
+
+CREATE_OPS = ("create", "v2_create")
+CREATE_PASSWORD_HEADER = "X-GPTalk-Create-Password"
+MAX_RPC_BYTES = 15 * 1024 * 1024
+
+
+def read_create_password(path):
+    with open(path, "rb") as source:
+        password = source.read(131).removesuffix(b"\n").removesuffix(b"\r")
+    if not re.fullmatch(rb"[!-~]{1,128}", password):
+        raise ValueError("Invalid create password file")
+    return password.decode("ascii")
 
 
 def endpoint(value):
@@ -34,6 +48,12 @@ def endpoint(value):
 
 def post(config, data):
     url = urlsplit(endpoint(config["url"]))
+    headers = {"Content-Type": "application/json"}
+    password_file = config.get("create_password_file")
+    if password_file and data["op"] in CREATE_OPS:
+        if url.scheme != "https":
+            raise ValueError("A create password requires HTTPS")
+        headers[CREATE_PASSWORD_HEADER] = read_create_password(password_file)
     timeout = 105 if data["op"] in ("wait", "v2_wait") else 30
     if url.scheme == "http":
         if config.get("ca"):
@@ -49,12 +69,12 @@ def post(config, data):
             "POST",
             "/gptalk",
             json.dumps(data).encode(),
-            {"Content-Type": "application/json"},
+            headers,
         )
         resp = conn.getresponse()
         if resp.status != 200:
             raise OSError("Unexpected HTTP response")
-        result = json.loads(resp.read(15 * 1024 * 1024))
+        result = json.loads(resp.read(MAX_RPC_BYTES))
         if not isinstance(result, dict):
             raise ValueError("Invalid server response")
         return result

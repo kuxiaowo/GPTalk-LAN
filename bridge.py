@@ -19,7 +19,7 @@ from settings import BASE, ssh_command
 from transport import post
 from wake import Listener, MAX_WAIT_SECONDS, thread_id, preferences
 
-VERSION = "2.6"
+VERSION = "2.7"
 WAIT_GUIDANCE = (
     "After a batch or timeout, decide whether another wait is useful. "
     "Keep waiting when a peer reply or ongoing work needs room messages. "

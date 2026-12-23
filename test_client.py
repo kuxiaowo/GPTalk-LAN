@@ -1,8 +1,10 @@
 """Offline installer and local TLS tests. Neither needs Codex credentials."""
 
 from argparse import Namespace
+import http.client
 import json
 from pathlib import Path
+import secrets
 import shutil
 import ssl
 import subprocess
@@ -14,9 +16,10 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from bridge import Bridge, rpc
+from create_gate import CreateGate
 import installer
 from provider import Provider
-from transport import endpoint, post
+from transport import CREATE_PASSWORD_HEADER, endpoint, post
 
 
 class InstallerTests(unittest.TestCase):
@@ -82,6 +85,67 @@ class InstallerTests(unittest.TestCase):
             finally:
                 host.shutdown()
                 host.server_close()
+
+    def test_create_password_is_sent_only_for_https_creation(self):
+        with tempfile.TemporaryDirectory() as d:
+            password = Path(d) / "create-password.key"
+            password.write_text("test-password\n", encoding="ascii")
+            cfg = {"url": "https://chat.example", "create_password_file": str(password)}
+            with patch("transport.http.client.HTTPSConnection") as connection:
+                client = connection.return_value
+                client.getresponse.return_value.status = 200
+                client.getresponse.return_value.read.return_value = b"{}"
+                post(cfg, {"op": "v2_create"})
+                self.assertEqual(
+                    client.request.call_args.args[3][CREATE_PASSWORD_HEADER], "test-password"
+                )
+                password.unlink()
+                post(cfg, {"op": "v2_join"})
+                self.assertNotIn(CREATE_PASSWORD_HEADER, client.request.call_args.args[3])
+            with self.assertRaisesRegex(ValueError, "requires HTTPS"):
+                post(dict(cfg, url="http://127.0.0.1"), {"op": "v2_create"})
+
+    def test_gateway_authenticates_both_create_operations_only(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        backend = Provider(("127.0.0.1", 0), None, None, Path(temp.name))
+        gate = CreateGate(0, backend.server_port, "test-password")
+        for server in (backend, gate):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        cfg = {"url": f"http://127.0.0.1:{gate.server_port}"}
+        create = dict(
+            op="v2_create",
+            room=secrets.token_hex(6),
+            binding=secrets.token_hex(32),
+            session=secrets.token_urlsafe(32),
+            invite=secrets.token_urlsafe(24),
+        )
+
+        def create_with_password(password):
+            client = http.client.HTTPConnection("127.0.0.1", gate.server_port, timeout=3)
+            try:
+                client.request(
+                    "POST", "/gptalk", json.dumps(create).encode(),
+                    {"Content-Type": "application/json", CREATE_PASSWORD_HEADER: password},
+                )
+                return json.load(client.getresponse())
+            finally:
+                client.close()
+
+        denied = {"error": "CREATE_PASSWORD_REQUIRED"}
+        self.assertEqual(post(cfg, create), denied)
+        self.assertEqual(post(cfg, dict(create, op="create")), denied)
+        self.assertEqual(create_with_password("wrong"), denied)
+        self.assertEqual(create_with_password("test-password")["created"], create["room"])
+        joined = post(cfg, dict(
+            create, op="v2_join",
+            binding=secrets.token_hex(32), session=secrets.token_urlsafe(32),
+        ))
+        self.assertEqual(joined["joined"], create["room"])
+        self.assertTrue(post(cfg, dict(create, op="v2_dissolve"))["stopped"])
+        self.assertEqual(post(cfg, {"op": "ping"}), {"gptalk": 1})
 
     def test_origin(self):
         self.assertEqual(

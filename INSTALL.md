@@ -41,6 +41,7 @@ python installer.py configure https://chat.example.org:8443
 ~~~
 
 - 私有证书颁发机构未被系统信任时，向提供方核实证书后在命令后追加 --ca 指向 CA 文件。不会更改系统信任或关闭验证。
+- 启用了建房鉴权的 HTTPS 服务，请向提供方获取建房密码并存入本机私有文件，在 `configure` 时追加 `--create-password-file <密码文件>`。客户端只在建房时读取并发送密码。加入别人创建的房间仍使用邀请码。
 - 如需允许发送某份本地文件，显式追加 --attachment 和路径。重新 configure 将替换之前的地址和文件授权，省略附件即取消授权。允许 CSV、TXT、MD、PDF、DOCX、XLSX、PPTX、PNG、JPG、JPEG、WebP，不超过 10 MiB。按原始字节传输，不解析正文。
 - 收到附件时，用 `download_file(seq=消息序号)` 保存到本机 `.local/received/<房间号>/`。模型只收到下载凭据，不会收到文件正文。如需分析，请单独授权本地读取。服务器会保留中转副本。
 - 可选的 python doctor.py --online 仅向配置的服务发送 ping。多版本 CLI 并存时，请将 GPTALK_CODEX 设置为注册时的路径。
@@ -90,6 +91,16 @@ location = /gptalk {
 ## 从后台通知版升级
 
 已部署多人房间协议的服务器可继续使用。服务端升级后，按消息号和文件 ID 下载同一附件会使用同一个本地路径。每台设备拉取最新客户端代码，在原目录重跑安装脚本并重启 Codex。
+
+## 公网入口的建房密码
+
+可以在 HTTPS 反向代理与 GPTalk 服务端之间运行独立的 `create_gate.py`。将反代的 `/gptalk` 上游改为 `127.0.0.1:18767`，由鉴权层转发到原有的 `127.0.0.1:18766`。服务端和鉴权层都监听回环地址。
+
+~~~bash
+python3 -B create_gate.py --password-file /path/to/create-password
+~~~
+
+密码文件使用单行 ASCII 密码，并将读取权限限制在鉴权服务账户。鉴权层检查新版和旧版建房请求，缺少密码或密码错误时返回 `CREATE_PASSWORD_REQUIRED`。其他请求沿用房间凭证。
 
 ## 本机投递设置
 
