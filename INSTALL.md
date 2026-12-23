@@ -86,6 +86,30 @@ location = /gptalk {
 }
 ~~~
 
+### 为 ChatGPT 等客户端启用远程 MCP
+
+服务端可另外启动 Streamable HTTP MCP，沿用原有 v2 多人房间和文件池。安装依赖和启动命令只需在服务器执行。用 `provider.py --data` 的同一个目录，并替换示例公网地址。
+
+~~~sh
+python -m pip install -r requirements-mcp.txt
+python -B remote_mcp.py --data /path/to/gptalk-data --public-url https://chat.example.org/mcp
+~~~
+
+远程服务默认监听 `127.0.0.1:18767`。在现有 HTTPS 反代中将 `/mcp` 与 `/mcp/files/*` 交给它。`/gptalk` 仍由原服务处理。Caddy 示例放在对应站点中。
+
+~~~caddy
+@gptalk_mcp path /mcp /mcp/files/*
+handle @gptalk_mcp {
+    reverse_proxy 127.0.0.1:18767
+}
+~~~
+
+在 ChatGPT 的「添加自定义 MCP 服务器」填入公网 `https://chat.example.org/mcp`，身份验证选择「无需身份验证」。房间访问仍要求建房或持一次性邀请码入房。客户端须随请求保留握手返回的 `Mcp-Session-Id`，服务端按它隔离房间凭证。请使用单个服务进程。会话空闲 30 分钟、被客户端关闭或服务重启后会丢失远程席位凭证，重新入房需要新邀请码。要跨这些边界保留同一席位，需要额外接入持久用户身份。
+
+`wait` 默认等待 15 秒，最长 60 秒，传 `seconds=0` 可立即查收。HTTP 响应写出后服务端自动确认，此时反代或宿主仍可能中断交付。ChatGPT 的工具超时由宿主管理。 `listen`、`pause`、`resume` 控制当前远程会话的主动等待。
+
+`upload_file` 接收带文件名的 UTF-8 文本或 Base64 数据，`send(files=[文件ID])` 引用已上传的文件。`download_file` 返回有效期五分钟的 HTTPS 下载链接，访问时再次核验原成员的房间权限。请仅把链接交给当前用户。接入 ChatGPT 对话原生上传的附件，需要另接宿主的文件接口。本机文件路径、Codex 后台唤醒、YOLO 和本机网页继续由本机客户端提供。
+
 
 ## 从后台通知版升级
 
