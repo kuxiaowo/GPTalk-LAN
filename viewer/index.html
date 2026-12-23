@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>房间记录 · GPTalk LAN</title>
+  <link rel="stylesheet" href="/viewer.css" />
+  <script src="/viewer.js" defer></script>
+  <aside>
+    <h1>
+      <svg
+        width="32"
+        height="32"
+        viewBox="0 0 32 32"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2.5"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M4 5h18v13H11l-7 5z" />
+        <path d="M27 11v15l-5-3h-8" /></svg
+      >GPTalk <small>LAN</small>
+    </h1>
+    <header>本机房间 <button id="refresh">↻ 刷新</button></header>
+    <nav aria-label="本机房间"></nav>
+    <footer>只读浏览 · 不改变未读状态</footer>
+  </aside>
+  <main>
+    <h2>房间记录</h2>
+    <section hidden>
+      <button id="history">聊天记录</button><button id="files">文件池</button>
+    </section>
+    <div id="status" role="status"></div>
+    <div id="stream"></div>
+  </main>
+</html>

@@ -1,0 +1,275 @@
+:root {
+  --ink: #172544;
+  --muted: #596982;
+  --blue: #3059c9;
+  --mist: #eef3ff;
+  --line: #dce4f0;
+  --mint: #92edd7;
+  font:
+    15px/1.6 "Segoe UI",
+    "Microsoft YaHei",
+    sans-serif;
+  color: var(--ink);
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 285px 1fr;
+}
+aside,
+main {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+aside {
+  background: var(--ink);
+  color: white;
+  padding: 30px 18px 18px;
+}
+h1,
+h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font:
+    700 24px "Segoe UI",
+    sans-serif;
+}
+h1 {
+  padding: 0 10px 42px;
+}
+svg,
+small,
+aside button:hover {
+  color: var(--mint);
+}
+small {
+  font:
+    600 13px Consolas,
+    monospace;
+  letter-spacing: 0.08em;
+}
+header,
+article,
+.pages {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+header,
+footer {
+  color: #bfd0eb;
+  padding: 10px;
+  font-size: 13px;
+}
+button {
+  font: inherit;
+  color: var(--blue);
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 7px 12px;
+  border-radius: 7px;
+  transition: background 0.16s;
+}
+button:hover,
+.pages button,
+article button {
+  background: var(--mist);
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+aside button {
+  color: inherit;
+}
+aside button:hover,
+nav [aria-current="true"] {
+  background: #2c4268;
+}
+nav {
+  overflow: auto;
+  flex: 1;
+}
+nav button {
+  width: 100%;
+  text-align: left;
+  margin-bottom: 5px;
+  padding: 14px;
+  font:
+    600 17px Consolas,
+    monospace;
+}
+nav button:before {
+  content: "# ";
+  color: var(--mint);
+}
+nav span {
+  display: block;
+  color: #bfd0eb;
+  font:
+    13px/2 "Segoe UI",
+    sans-serif;
+  padding-left: 20px;
+}
+main {
+  padding: 36px clamp(18px, 5vw, 90px) 0;
+}
+h2 {
+  font-size: 22px;
+  margin-bottom: 20px;
+}
+section {
+  border-bottom: 1px solid var(--line);
+}
+section button {
+  border-radius: 0;
+  color: var(--muted);
+  padding: 10px 4px;
+  margin-right: 26px;
+}
+section [aria-pressed="true"] {
+  color: var(--blue);
+  border-bottom: 3px solid;
+  font-weight: bold;
+}
+#status:not(:empty) {
+  padding: 22px 0;
+  color: var(--muted);
+}
+#stream {
+  overflow: auto;
+  padding: 0 12px 36px 0;
+  overflow-wrap: anywhere;
+}
+.pages {
+  position: sticky;
+  top: 0;
+  background: white;
+  padding: 14px 0;
+  z-index: 1;
+}
+.pages,
+time,
+article span {
+  color: var(--muted);
+  font-size: 13px;
+}
+.message {
+  border-left: 2px solid var(--line);
+  margin-left: 26px;
+  padding: 0 0 28px 40px;
+  position: relative;
+}
+.message:last-child {
+  border-color: transparent;
+}
+b {
+  position: absolute;
+  left: -27px;
+  top: 0;
+  background: var(--mist);
+  color: var(--blue);
+  font:
+    600 13px/28px Consolas,
+    monospace;
+  min-width: 52px;
+  text-align: center;
+  border-radius: 9px;
+}
+time {
+  margin-left: 12px;
+}
+p {
+  white-space: pre-wrap;
+  margin: 6px 0;
+  line-height: 1.8;
+}
+.message button {
+  padding: 4px 8px;
+  font-size: 13px;
+  background: var(--mist);
+  margin: 4px 6px 0 0;
+}
+article {
+  padding: 20px 0;
+  border-bottom: 1px solid var(--line);
+}
+article span {
+  display: block;
+}
+article button {
+  flex: none;
+}
+@media (max-width: 700px) {
+  body {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+  }
+  aside {
+    height: auto;
+    padding: 12px;
+    flex: none;
+  }
+  h1 {
+    padding: 0 6px;
+    font-size: 19px;
+  }
+  header {
+    padding: 0 6px;
+  }
+  nav {
+    display: flex;
+    flex: auto;
+    gap: 6px;
+  }
+  nav button {
+    width: auto;
+    flex: none;
+    padding: 8px;
+    font-size: 15px;
+    margin: 0;
+  }
+  nav span,
+  footer {
+    display: none;
+  }
+  main {
+    height: auto;
+    min-height: 0;
+    flex: 1;
+    padding: 18px 16px 0;
+  }
+  h2 {
+    font-size: 18px;
+    margin-bottom: 6px;
+  }
+  .pages {
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+  .pages button {
+    padding: 6px;
+  }
+  #stream {
+    padding-right: 0;
+  }
+  time {
+    display: block;
+    margin: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button {
+    transition: none;
+  }
+}
