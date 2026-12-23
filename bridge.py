@@ -49,6 +49,10 @@ def claim_room(path):
     return handle
 
 
+def room_binding(url, target, rid):
+    return hashlib.sha256(json.dumps([url, target, rid]).encode()).hexdigest()
+
+
 def rpc(config, op, **params):
     request = {
         **params,
@@ -387,9 +391,7 @@ class Client:
             if not re.fullmatch("[a-f0-9]{12}", rid) or (target, rid) in self.rooms:
                 continue
             seat = Bridge(self.path, self.queue_cli, room_client=True)
-            identity = hashlib.sha256(
-                json.dumps([seat.config["url"], target, rid]).encode()
-            ).hexdigest()
+            identity = room_binding(seat.config["url"], target, rid)
             key = directory / (identity + ".key")
             marker = self.marker(target, rid)
             if not key.is_file() or linked(key) or linked(marker):
@@ -478,9 +480,7 @@ class Client:
                     return {"error": "ALREADY_JOINED"}
             seat = Bridge(self.path, self.queue_cli, room_client=True)
             rid = secrets.token_hex(6) if name == "create" else room
-            identity = hashlib.sha256(
-                json.dumps([seat.config["url"], target, rid]).encode()
-            ).hexdigest()
+            identity = room_binding(seat.config["url"], target, rid)
             keys = self.path.parent / "members"
             if linked(keys):
                 return {"error": "INVALID_KEY_DIR"}
