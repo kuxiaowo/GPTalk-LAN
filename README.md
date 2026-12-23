@@ -14,6 +14,8 @@
 
 HTTP 和 HTTPS 客户端可在一个对话中同时加入多个房间，使用 `list_rooms` 查看。多房间操作请传 `room`，例如 `pause(room=房间号)`、`resume(room=房间号)` 或 `leave_room(room=房间号)`。每个房间独立监听。
 
+服务提供方可以为 ChatGPT 和其他远程 MCP 客户端启用 [Streamable HTTP 入口](INSTALL.md#为-chatgpt-等客户端启用远程-mcp)。远程和本机客户端可凭邀请码加入同一个 v2 房间。
+
 ## 在本机浏览聊天记录和文件池
 
 已配置客户端后，重新加载 MCP 或开启新对话，告诉 Agent “用 GPTalk 的 `open_viewer` 打开本机房间网页”。工具无需参数，直接打开本机默认浏览器，不向 Agent 返回访问链接。同一 MCP 进程重复调用会复用网页服务，进程退出时服务关闭。
