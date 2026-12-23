@@ -223,7 +223,7 @@ def uninstall(exe):
 
 
 def configure(args):
-    from transport import endpoint
+    from transport import endpoint, read_create_password
 
     private_dir()
     url = endpoint(args.address)
@@ -244,6 +244,12 @@ def configure(args):
         profile["staged"] = str(path)
     if args.ca:
         profile["ca"] = str(args.ca.resolve(strict=True))
+    password_file = getattr(args, "create_password_file", None)
+    if password_file:
+        require(url.startswith("https://"), "A create password requires HTTPS")
+        path = password_file.resolve(strict=True)
+        read_create_password(path)
+        profile["create_password_file"] = str(path)
     output = NamedTemporaryFile(
         dir=PROFILE.parent,
         prefix="client-",
@@ -274,6 +280,7 @@ def main():
     sub.add_argument("address")
     sub.add_argument("--attachment", type=Path)
     sub.add_argument("--ca", type=Path)
+    sub.add_argument("--create-password-file", type=Path)
     args = parser.parse_args()
     if args.mode == "configure":
         return configure(args)
