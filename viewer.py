@@ -198,10 +198,14 @@ class Viewer(ThreadingHTTPServer):
         self.token = secrets.token_urlsafe(32)
         super().__init__(("127.0.0.1", 0), Handler)
 
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.server_port}/#{self.token}"
+
 
 if __name__ == "__main__":
     with Viewer() as server:
-        print(f"http://127.0.0.1:{server.server_port}/#{server.token}", flush=True)
+        print(server.url, flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -297,6 +297,24 @@ class Client:
         self.options = preferences(path.parent / "delivery.json")
         self.rooms = {}
         self.explicit = set()
+        self.viewer = None
+
+    def open_viewer(self):
+        import webbrowser
+        from viewer import Viewer
+
+        if self.viewer is None:
+            server = Viewer(self.path.parent)
+            try:
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+            except RuntimeError:
+                server.server_close()
+                raise
+            self.viewer = server
+        # The launch URL grants access across local threads. Keep it out of MCP.
+        if not webbrowser.open_new_tab(self.viewer.url):
+            return {"error": "BROWSER_UNAVAILABLE", "hint": "Run python -B viewer.py locally."}
+        return {"opened": True}
 
     def marker(self, target, rid):
         return self.path.parent / "members" / f"{target}.{rid}.active"
@@ -425,6 +443,10 @@ class Client:
                 seat.lease.close()
 
     def close(self):
+        if self.viewer is not None:
+            self.viewer.shutdown()
+            self.viewer.server_close()
+            self.viewer = None
         for key in list(self.rooms):
             self.drop(key)
 
@@ -803,6 +825,14 @@ def serve(path, wake_cli=None, client=False):
         else []
     )
     if client:
+        if bridge:
+            catalog.append(
+                schema(
+                    "open_viewer",
+                    "Open the read-only room history and file viewer in the local "
+                    "browser on user request. Covers all authorized local conversations.",
+                )
+            )
         catalog.append(
             schema(
                 "client_status",
@@ -869,6 +899,12 @@ def serve_tools(bridge, catalog, client=False, *, wake_cli=None):
                         result["queue_error"] = "QUEUE_CLI_UNAVAILABLE"
                 elif not bridge:
                     result = {"error": "NOT_CONFIGURED"}
+                elif client and p["name"] == "open_viewer":
+                    result = (
+                        {"error": "INVALID_ARGUMENTS"}
+                        if p.get("arguments")
+                        else bridge.open_viewer()
+                    )
                 else:
                     result = bridge.dispatch(
                         p["name"], p.get("arguments", {}), p.get("_meta"), defer=True
