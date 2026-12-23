@@ -1,6 +1,8 @@
 """Synthetic v2 memberships and an isolated loopback provider."""
 
 from http.client import HTTPConnection
+from io import StringIO
+from urllib.parse import urlsplit
 import json
 from pathlib import Path
 import secrets
@@ -10,7 +12,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from bridge import room_binding, rpc
+from bridge import room_binding, rpc, serve
 from provider import Provider
 from viewer import Viewer
 
@@ -73,6 +75,55 @@ class ViewerTests(unittest.TestCase):
             return data
         finally:
             conn.close()
+
+    def test_open_viewer_tool(self):
+        output = StringIO()
+        urls = []
+
+        def launch(url):
+            urls.append(url)
+            address = urlsplit(url)
+            self.assertEqual(address.hostname, "127.0.0.1")
+            conn = HTTPConnection(address.hostname, address.port, timeout=3)
+            try:
+                conn.request(
+                    "GET",
+                    "/api/rooms",
+                    headers={"Authorization": "Bearer " + address.fragment},
+                )
+                rooms = json.loads(conn.getresponse().read())["rooms"]
+                self.assertEqual(rooms[0]["room"], self.room)
+            finally:
+                conn.close()
+            return len(urls) == 1
+
+        with (
+            patch("bridge.sys.stdin") as stdin,
+            patch("bridge.sys.stdout", output),
+            patch("webbrowser.open_new_tab", side_effect=launch),
+        ):
+            stdin.buffer = [json.dumps(dict(id=1, method="tools/list"))] + [
+                json.dumps(
+                    dict(
+                        id=i,
+                        method="tools/call",
+                        params=dict(name="open_viewer", arguments=args),
+                    )
+                )
+                for i, args in enumerate([{}, {}, {"url": "ignored"}], 2)
+            ]
+            serve(self.directory.parent / "client.json", client=True)
+        listing, *calls = [
+            json.loads(line)["result"] for line in output.getvalue().splitlines()
+        ]
+        self.assertIn("open_viewer", {tool["name"] for tool in listing["tools"]})
+        self.assertEqual(len(urls), 2)
+        self.assertEqual(urls[0], urls[1])
+        self.assertNotIn(urlsplit(urls[0]).fragment, output.getvalue())
+        results = [json.loads(call["content"][0]["text"]) for call in calls]
+        self.assertEqual(results[0], {"opened": True})
+        self.assertEqual(results[1]["error"], "BROWSER_UNAVAILABLE")
+        self.assertEqual(results[2]["error"], "INVALID_ARGUMENTS")
 
     def test_access(self):
         self.get("/")
